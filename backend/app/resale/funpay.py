@@ -197,6 +197,27 @@ def parse_delivered(page: str) -> list[str]:
     return lines
 
 
+@dataclass
+class Account:
+    login: str
+    password: str
+
+
+_LOGIN = re.compile(r"login\)?\s*[:=]\s*([^\s☑️✅|;,]+)", re.I)
+_PASSWORD = re.compile(r"(?:password|pass)\)?\s*[:=]\s*([^\s☑️✅|;,]+)", re.I)
+
+
+def parse_accounts(lines: list[str]) -> list[Account]:
+    """Login and password out of what the seller delivered, e.g.
+    "Twitch☑️Логин(login): abc☑️ Пароль(password): Xyz123☑️". Lines without both are skipped."""
+    out = []
+    for line in lines:
+        login, password = _LOGIN.search(line), _PASSWORD.search(line)
+        if login and password:
+            out.append(Account(login.group(1).strip("☑️✅ "), password.group(1).strip("☑️✅ ")))
+    return out
+
+
 def parse_balance(page: str) -> Decimal | None:
     text = re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", page)))
     m = re.search(r"Balance\s*·?\s*([\d.,]+)\s*\$", text)

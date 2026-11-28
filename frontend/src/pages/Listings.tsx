@@ -389,7 +389,7 @@ function EditListing({
               <TextField
                 label="Most you pay (USD)"
                 inputMode="decimal"
-                placeholder="3.50"
+                placeholder="5.00"
                 value={resaleMax}
                 onChange={(e) => setResaleMax(e.target.value.replace(",", "."))}
                 className="w-44"
@@ -461,14 +461,14 @@ function EditListing({
               mode === "text"
                 ? "Message to send"
                 : mode === "resale"
-                  ? "Message to the buyer"
+                  ? "Message to the buyer (optional)"
                   : "Delivery message (optional)"
             }
             hint={
               mode === "text"
                 ? undefined
                 : mode === "resale"
-                  ? "{items} is replaced by what FunPay delivered (the account and password)."
+                  ? "Leave empty to use the store's default message. {items} is replaced by the login and password FunPay delivered."
                   : "Leave empty to use the store's default message. {items} is replaced by the accounts."
             }
             value={template}

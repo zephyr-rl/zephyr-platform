@@ -556,3 +556,10 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - New alert event `resale.alert`; presets "Resale alert" and "System error".
 - Migration f2c7d9a1b3e6. Tests: tests/test_resale.py (8, fake FunPay with the real markup); 367 pass. Checked in the browser.
 - Found: no notification rules exist for `order.delivery_failed` or `system.error` in any store, so those alerts reached no one.
+
+## 2026-11-28 — Resale: owner's adjustments
+
+- Price limit for the saydis lot: 5 USD (set on the listing; the editor suggests 5.00).
+- The buyer gets the store's default delivery message (or the listing's own, now optional) with the login and password read from the seller's delivery ("Twitch☑️Логин(login): …☑️ Пароль(password): …☑️") in the usual account block. If the delivery has no readable login and password, nothing is sent: the order waits in Needs you with an alert.
+- Alert rules for Zephyr sent to the "Zephyr chat" channel: Delivery needs you, System error, Resale alert (scripts/cutover/alert_rules.py).
+- Tests: 9 resale tests; 368 pass.

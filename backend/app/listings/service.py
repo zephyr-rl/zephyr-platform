@@ -202,10 +202,6 @@ async def update_listing(
             raise ListingError("Resale needs the most you will pay on FunPay (USD).")
         if int(merged["units_per_sale"]) != 1:
             raise ListingError("Resale buys one unit per sale: set units per sale to 1.")
-        if not (merged["delivery_template"] or "").strip():
-            raise ListingError(
-                "Resale needs the message to the buyer, with {items} where the account goes."
-            )
     if merged["resale_offer_id"] is not None and not str(merged["resale_offer_id"]).isdigit():
         raise ListingError("The FunPay lot must be its number (or paste the link).")
     if not 1 <= int(merged["units_per_sale"]) <= 100:

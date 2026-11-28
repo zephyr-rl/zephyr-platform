@@ -52,6 +52,7 @@ from app.orders.models import (
     Order,
     Reservation,
 )
+from app.resale import funpay
 from app.resale import service as resale
 from app.stock import service as stock
 from app.stock.models import ItemState, StockItem, StockItemEvent, StockPool
@@ -733,9 +734,32 @@ async def _resale(ctx: Context) -> bool:
         f"Bought on FunPay: order {purchase.funpay_order} ({purchase.price} USD).",
         funpay_order=purchase.funpay_order,
     )
-    if not await _credentials_already_sent(ctx, [lines[0]]):
+    accounts = funpay.parse_accounts(lines)
+    if not accounts:
+        # Bought, but the seller's delivery is not a login and password: a person looks.
+        set_state(f, FulfilmentState.needs_attention)
+        f.last_error = (
+            f"FunPay order {purchase.funpay_order} delivered something that is not a login and "
+            "password: check it on FunPay and deliver by hand."
+        )
+        note(s, f, "resale_unreadable", f.last_error)
+        events.publish(
+            s,
+            "order.delivery_failed",
+            {"order": order.remote_id, "error": f.last_error},
+            store_id=f.store_id,
+        )
+        return False
+    if not await _credentials_already_sent(ctx, [accounts[0].login]):
+        # The store's default message (or this listing's own), with the seller's login and
+        # password in the usual account block.
         template = listing.delivery_template or ctx.settings.message_template
-        text = messages.fill(template, items="\n".join(lines), quantity=1, order=order.remote_id)
+        text = messages.fill(
+            template,
+            items=messages.items_block(accounts, ctx.settings.item_label),
+            quantity=len(accounts),
+            order=order.remote_id,
+        )
         await _send(ctx, text, kind="delivery")
     set_state(f, FulfilmentState.sent)
     note(s, f, "sent", "What FunPay delivered was sent to the buyer in the chat.")

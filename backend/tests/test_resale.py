@@ -118,13 +118,10 @@ def shop(platform: Platform, market) -> Shop:  # type: ignore[no-untyped-def]  #
     return Shop(platform, market)
 
 
-TEMPLATE = "Here is your Twitch account:\n{items}\nGuide: https://example.com"
-
-
 async def _resale_shop(
     session: AsyncSession, shop: Shop, platform: Platform, *, limit: str = "3.50"
 ) -> Listing:
-    await shop.setup(session, mode=DeliveryMode.text, confirmation=True, template=TEMPLATE)
+    await shop.setup(session, mode=DeliveryMode.text, confirmation=True, template=None)
     listing = await session.get(Listing, shop.listing_id)
     assert listing is not None
     listing.delivery_mode = DeliveryMode.resale
@@ -180,7 +177,9 @@ async def test_confirmed_sale_is_bought_once_and_sent(
     assert f.state is FulfilmentState.done
     assert len(fp.paid) == 1 and fp.paid[0]["gate"] == ["45"]
     sent = shop.seller_messages()[-1]
-    assert "login): mrlogin" in sent and "Secr3t" in sent and sent.startswith("Here is your")
+    # The store's default message, with the seller's login and password in the account block.
+    assert "- User: mrlogin\n- Password: Secr3t" in sent
+    assert "Логин" not in sent
     p = await session.scalar(select(ResalePurchase))
     assert p is not None and p.state is PurchaseState.bought and p.funpay_order == "C327HLUN"
     assert p.price == Decimal("2.82")
@@ -279,3 +278,16 @@ async def test_wrong_key_is_not_saved(
     with pytest.raises(resale.ResaleError):
         await resale.set_key(session, platform, ACTOR, KEY)
     assert await resale.account(session) is None
+
+
+async def test_unreadable_delivery_waits_for_a_person(
+    session: AsyncSession, shop: Shop, platform: Platform, fp: FakeFunPay
+) -> None:
+    await _resale_shop(session, shop, platform)
+    fp.delivered = "Your code: ABCD-1234"
+    await _confirmed_sale(shop, platform)
+    f = await shop.fulfilment(session)
+    assert f.state is FulfilmentState.needs_attention
+    assert "not a login and password" in (f.last_error or "")
+    assert len(fp.paid) == 1
+    assert not any("ABCD-1234" in m for m in shop.seller_messages())
