@@ -252,12 +252,22 @@ class EldoradoConnector:
         kind = await self._kind(remote_id)
         action = "pause" if state is OfferState.paused else "resume"
         if kind is OfferKind.account:
-            await self._http.request("PUT", f"api/flexibleOffersUser/me/{remote_id}/{action}")
+            method, path = "PUT", f"api/flexibleOffersUser/me/{remote_id}/{action}"
+        elif kind is OfferKind.item:
+            method, path = "POST", f"api/v1/item-management/me/offers/{remote_id}/{action}"
         else:
-            # Top-ups are item-management offers on Eldorado (told apart by their category).
-            await self._http.request(
-                "POST", f"api/v1/item-management/me/offers/{remote_id}/{action}"
-            )
+            # Top-ups are "predefined offers" (checked on the live API: PUT; POST answers 405).
+            method, path = "PUT", f"api/predefinedOffersUser/me/{remote_id}/{action}"
+        try:
+            await self._http.request(method, path)
+        except ConnectorError as exc:
+            # Eldorado answers 400 ("To pause an offer it must be active.") when the offer is
+            # already in that state: check it live instead of failing.
+            if exc.status != 400:
+                raise
+            live = {o.remote_id: o.state for o in await self.list_offers()}
+            if live.get(remote_id) is not state:
+                raise
         return RemoteResult(ok=True, remote_state=state.value)
 
     # ---- vault (instant delivery) ----------------------------------------------------

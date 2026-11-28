@@ -126,3 +126,23 @@ async def test_api_set_and_remove(auth_client, session: AsyncSession, vault: Vau
     assert (await auth_client.put(url, json={"off": "01:00", "on": "01:00"})).status_code == 409
     r = await auth_client.put(url, json={})
     assert r.status_code == 200 and r.json()["schedule_off"] is None
+
+
+async def test_reads_the_live_state_before_acting(
+    session: AsyncSession, platform: Platform, vault: Vault
+) -> None:
+    """The saved state was old ("active") while the offer was paused on the marketplace:
+    at the turn-on time it is turned on."""
+    listing = await _setup(session, vault)
+    schedule.set_schedule(session, ACTOR, listing, time(1), time(10))
+    await session.commit()
+    await schedule.run_store(platform, vault.store_id, at("23:00"))  # first run: "on" noted
+    await schedule.run_store(platform, vault.store_id, at("01:00"))  # paused
+    o = vault.market.offers[OFFER]
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None
+    listing.remote_state = "active"  # stale
+    await session.commit()
+    vault.market.offers[OFFER] = o.model_copy(update={"state": OfferState.paused})
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 1
+    assert vault.market.offers[OFFER].state is OfferState.active

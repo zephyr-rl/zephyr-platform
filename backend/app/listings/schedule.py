@@ -104,21 +104,55 @@ async def run_store(platform: Platform, store_id: int, now: datetime | None = No
                 )
             )
         )
+        due: list[tuple[Listing, Wanted]] = []
         for listing in rows:
             assert listing.schedule_off is not None and listing.schedule_on is not None
             want = wanted(listing.schedule_off, listing.schedule_on, local)
             if want == listing.schedule_applied:
                 continue
-            first = listing.schedule_applied is None
-            if first and want == "on":
+            if listing.schedule_applied is None and want == "on":
                 listing.schedule_applied = "on"
                 listing.schedule_last_at = now
                 await session.commit()
                 continue
+            due.append((listing, want))
+        if not due:
+            return 0
+        # The saved state can be old (it changes on Eldorado, by hand): read it live first.
+        if not await _refresh_states(session, platform, [listing for listing, _ in due]):
+            await session.commit()
+            return 0  # tried again next minute
+        for listing, want in due:
             if await _apply(session, platform, store, listing, want, now):
                 changed += 1
             await session.commit()
     return changed
+
+
+async def _refresh_states(
+    session: AsyncSession, platform: Platform, listings: list[Listing]
+) -> bool:
+    """Update remote_state of these listings from the marketplace. False if it could not read."""
+    by_connection: dict[int, list[Listing]] = {}
+    for listing in listings:
+        by_connection.setdefault(listing.connection_id, []).append(listing)
+    for connection_id, group in by_connection.items():
+        connection = await session.get(MarketplaceConnection, connection_id)
+        assert connection is not None
+        connector = await open_connector(session, platform, connection)
+        try:
+            live = {o.remote_id: o.state.value for o in await connector.list_offers()}
+        except ConnectorError as exc:
+            for listing in group:
+                listing.schedule_note = f"Could not read the offer state: {exc}"
+            log.warning("schedule: reading offers failed: %s", exc)
+            return False
+        finally:
+            await connector.aclose()
+        for listing in group:
+            if listing.remote_offer_id in live:
+                listing.remote_state = live[listing.remote_offer_id]
+    return True
 
 
 async def _apply(

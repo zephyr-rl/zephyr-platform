@@ -530,3 +530,10 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 ## 2026-11-27 — Whole panel in 24-hour time
 
 - Owner's request: every date/time formatter in the panel (Orders, Overview, Listings, Stock, Messages, Notifications, Reminders, Reports, Settings, Rocket Pass) now uses `hourCycle: "h23"` ("Nov 27, 2026, 13:14"). Backend texts already used %H:%M.
+
+## 2026-11-28 — Offer schedule fix: top-ups did not pause/resume
+
+- What happened: at 01:00 the schedule tried to pause the two "Credits" top-ups with the item endpoint and Eldorado answered 404 (2 "System error" alerts). At 10:00 the saved state still said "active" (never refreshed since 11/23) so nothing was turned on while the offers were paused on Eldorado.
+- Top-ups are "predefined offers": `PUT api/predefinedOffersUser/me/{id}/pause|resume` (checked live on an already-paused offer: PUT answers 400 "To pause an offer it must be active.", POST answers 405). A 400 on pause/resume is now checked against the live state and accepted when the offer is already there.
+- The schedule reads the live state of the offers it is about to change before acting (if the read fails it tries again the next minute).
+- Test added; 358 pass.
