@@ -35,6 +35,8 @@ class DeliveryMode(enum.StrEnum):
     auto = "auto"
     # Only a message is sent (a guide, instructions); no stock is used.
     text = "text"
+    # Bought from another marketplace (FunPay) when sold, and what it delivers is sent on.
+    resale = "resale"
 
 
 NEEDS_POOL = frozenset({DeliveryMode.auto, DeliveryMode.assisted})
@@ -110,6 +112,12 @@ class Listing(TimestampMixin, Base):
     vault_count: Mapped[int | None] = mapped_column(Integer)
     last_restock_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_restock_note: Mapped[str | None] = mapped_column(Text)
+    # Resale: the FunPay lot bought for each sale, the most it may cost, the last price seen.
+    resale_offer_id: Mapped[str | None] = mapped_column(String(40))
+    resale_max_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    resale_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    resale_price_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resale_price_alerted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Daily schedule (store time): paused at schedule_off, back on at schedule_on.
     schedule_off: Mapped[time | None] = mapped_column(Time)
     schedule_on: Mapped[time | None] = mapped_column(Time)

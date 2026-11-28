@@ -43,6 +43,7 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "chat.message_received",
         "review.received",
         "report.daily_ready",
+        "resale.alert",
         "system.error",
         "auth.login_failed",
         "config.changed",

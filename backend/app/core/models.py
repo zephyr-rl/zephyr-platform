@@ -10,6 +10,7 @@ from app.modules.reports.models import DailyReport
 from app.modules.review_reminders.models import ReviewReminder
 from app.notifications.models import NotificationChannel, NotificationDelivery, NotificationRule
 from app.orders.models import Fulfilment, FulfilmentEvent, Order, Reservation
+from app.resale.models import FunPayAccount, ResalePurchase
 from app.stock.models import (
     StockExtraction,
     StockImport,
@@ -28,6 +29,7 @@ __all__ = [
     "EpicAccount",
     "Fulfilment",
     "FulfilmentEvent",
+    "FunPayAccount",
     "Job",
     "Listing",
     "LoginAttempt",
@@ -38,6 +40,7 @@ __all__ = [
     "Order",
     "OutboxEvent",
     "PassCheck",
+    "ResalePurchase",
     "Reservation",
     "ReviewReminder",
     "StockExtraction",

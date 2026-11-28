@@ -11,6 +11,7 @@ const MODE_LABEL: Record<Listing["delivery_mode"], string> = {
   assisted: "Assisted",
   auto: "Automatic",
   text: "Message only",
+  resale: "Resale (FunPay)",
 };
 
 export function money(amount: string, currency: string): string {
@@ -124,6 +125,8 @@ export function ItemCard({
   });
   const toggle = (value: boolean) => {
     if (!value) return change.mutate("manual");
+    if (listing.resale_offer_id && listing.resale_max_price)
+      return change.mutate("resale");
     if (listing.pool_id) return change.mutate("auto");
     if (listing.delivery_template?.trim()) return change.mutate("text");
     toast.info("Choose the stock pool or the message first");
@@ -137,7 +140,27 @@ export function ItemCard({
           ` · ${listing.remote_quantity} on Eldorado`}
       </div>
       <div>
-        {listing.delivery_mode === "text" ? (
+        {listing.delivery_mode === "resale" ? (
+          <span className="text-muted">
+            FunPay lot {listing.resale_offer_id}
+            {listing.resale_price && (
+              <>
+                {" · "}
+                <span
+                  className={
+                    Number(listing.resale_price) >
+                    Number(listing.resale_max_price ?? Infinity)
+                      ? "font-medium text-danger"
+                      : undefined
+                  }
+                  title={`Most you pay: ${listing.resale_max_price} USD`}
+                >
+                  {listing.resale_price} USD now
+                </span>
+              </>
+            )}
+          </span>
+        ) : listing.delivery_mode === "text" ? (
           <span className="text-muted">Message only, no stock</span>
         ) : pool ? (
           <>

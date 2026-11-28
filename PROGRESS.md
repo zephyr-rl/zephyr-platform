@@ -544,3 +544,15 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - Fields now: Revenue, Cancelled, By product type, By listing, Stock at closing (total), Status (orders waiting for the owner, a real count). New variables `stock_total`, `status`.
 - Migration e8b3c1f6a2d4 moves the saved daily-report rules still on a generated template to the new one (edited templates untouched). The legacy settings importer maps the old toggles to the new field names.
 - Tests updated/added; 359 pass.
+
+## 2026-11-28 — Resale from FunPay
+
+- Owner's request: an Eldorado custom-item offer whose sales are bought automatically, one unit each, from a FunPay lot (first lot: https://funpay.com/en/lots/offer?id=79230403, saydis "Rocket League Twitch Drops", 116 items, auto-delivery). Owner chose automatic buying; price limit 3.50 USD with an alert when FunPay goes over.
+- First purchase made by hand with the owner's explicit OK (FunPay order #C327HLUN, 2.92 USD from the balance): it showed the flow. FunPay has no API; the site is used with the `golden_key` cookie: lot page form (`csrf_token`, `price_guard` = base64 "rub|usd|eur" balance price) → `POST /en/orders/new preview=1` → confirmation `form.js-form-payment` (method 30 Litecoin, gate 45; "charged for X $ from Y $", "Remaining price 0 $" when the balance covers it) → `POST` it → `/en/orders/<ID>/`, delivered text in `.order-secrets-list .secret-placeholder`. The Pay form was inspected on a confirmation page the owner opened, without paying.
+- New `DeliveryMode.resale` (custom items): after the buyer's CONFIRM (when asked) the platform buys on FunPay, sends the listing message with {items} = what FunPay delivered, and marks the order delivered. The FunPay order is not confirmed by the platform.
+- Safety: one `resale_purchases` row per order (unique), set to "buying" and committed right before paying; an unclear payment (no answer / no order number) is never bought again by itself and needs a person (`POST …/resale/purchases/{id}/not-bought` after checking FunPay). Never pays unless the balance covers everything (remaining 0) and the price is ≤ the listing's limit. Price, balance and sign-in failures leave the order in Needs you with a Resale alert. Kill switch (automatic deliveries off) holds resale orders for approval. Delivered text stored encrypted.
+- Price watch every 10 minutes for stores with resale listings; one "resale.alert" when the price goes over the limit and one when it comes back. Low balance alert after a purchase.
+- Settings → FunPay (resale): connect with the golden_key (checked before saving, stored encrypted, only a hint shown), balance, check, disconnect.
+- New alert event `resale.alert`; presets "Resale alert" and "System error".
+- Migration f2c7d9a1b3e6. Tests: tests/test_resale.py (8, fake FunPay with the real markup); 367 pass. Checked in the browser.
+- Found: no notification rules exist for `order.delivery_failed` or `system.error` in any store, so those alerts reached no one.

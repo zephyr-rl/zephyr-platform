@@ -165,6 +165,20 @@ EVENTS: dict[str, EventInfo] = {
             group="Reports",
         ),
         EventInfo(
+            "resale.alert",
+            "Resale alert",
+            "FunPay resale: price above your limit (and back), balance too low, a sale not bought.",
+            {
+                **_STORE,
+                "message": (
+                    "What happened",
+                    "FunPay price for “116 items” went up to 3.80 USD, above your limit of "
+                    "3.50 USD.",
+                ),
+            },
+            group="Orders",
+        ),
+        EventInfo(
             "system.error",
             "System error",
             "Something in the platform failed and needs a look.",
@@ -311,6 +325,30 @@ PRESETS: tuple[Preset, ...] = (
             "color": "#1ABC9C",
             "fields": [_f("In the vault", "**{vault}**")],
             "footer": "Zephyr Platform • Restock",
+        },
+    ),
+    Preset(
+        "resale",
+        "Resale alert",
+        "resale.alert",
+        {
+            "title": "🔁 Resale: {store}",
+            "description": "{message}",
+            "color": "#E67E22",
+            "fields": [],
+            "footer": "Zephyr Platform • Resale",
+        },
+    ),
+    Preset(
+        "error",
+        "System error",
+        "system.error",
+        {
+            "title": "🛑 Something failed in {store}",
+            "description": "{message}",
+            "color": "#E74C3C",
+            "fields": [],
+            "footer": "Zephyr Platform",
         },
     ),
 )

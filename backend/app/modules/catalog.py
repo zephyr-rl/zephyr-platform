@@ -233,6 +233,11 @@ class DeliveriesModule(DeclaredModule):
         ctx.periodic.append(
             PeriodicTask("offer-schedule", "listings.schedule", timedelta(seconds=60))
         )
+        # Resale: read the FunPay price of resale listings (alert above the limit).
+        from app.resale import jobs as resale_jobs
+
+        resale_jobs.register(ctx)
+        ctx.periodic.append(PeriodicTask("resale-prices", "resale.prices", timedelta(minutes=10)))
         ctx.periodic.append(
             PeriodicTask("orders-poll", "orders.poll", timedelta(seconds=60), module_key=self.key)
         )

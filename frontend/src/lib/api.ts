@@ -278,7 +278,7 @@ export interface ItemEvent {
 
 // ---- listings ----------------------------------------------------------------------------
 
-export type DeliveryMode = "manual" | "assisted" | "auto" | "text";
+export type DeliveryMode = "manual" | "assisted" | "auto" | "text" | "resale";
 
 export interface Listing {
   id: number;
@@ -314,6 +314,10 @@ export interface Listing {
   schedule_off: string | null;
   schedule_on: string | null;
   schedule_note: string | null;
+  resale_offer_id: string | null;
+  resale_max_price: string | null;
+  resale_price: string | null;
+  resale_price_at: string | null;
 }
 
 export interface CardDevice {

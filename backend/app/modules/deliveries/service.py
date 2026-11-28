@@ -52,6 +52,7 @@ from app.orders.models import (
     Order,
     Reservation,
 )
+from app.resale import service as resale
 from app.stock import service as stock
 from app.stock.models import ItemState, StockItem, StockItemEvent, StockPool
 from app.stores.models import MarketplaceConnection, Store, StoreModule
@@ -561,6 +562,10 @@ async def _simulate(ctx: Context) -> bool:
         )
     elif f.mode == DeliveryMode.text.value:
         lines.append("Would send the listing's message and mark the order delivered.")
+    elif f.mode == DeliveryMode.resale.value:
+        if f.require_confirmation:
+            lines.append("Would ask the buyer to CONFIRM before buying.")
+        lines.append("Would buy one unit on FunPay and send what it delivers.")
     elif f.mode == TOPUP:
         lines.append("Top-up: would send the instructions; you would do the top-up.")
     else:
@@ -614,6 +619,18 @@ async def _start(ctx: Context) -> bool:
             s, "order.awaiting_confirmation", {"order": ctx.order.remote_id}, store_id=f.store_id
         )
         return False
+
+    if f.mode == DeliveryMode.resale.value:
+        if not ctx.settings.auto_deliver and f.approved_by is None:
+            set_state(f, FulfilmentState.awaiting_approval)
+            note(
+                s,
+                f,
+                "awaiting_approval",
+                "Automatic deliveries are off: waiting for your approval to buy.",
+            )
+            return False
+        return await _resale(ctx)
 
     try:
         items = await reserve(s, f, ctx.order)
@@ -683,7 +700,45 @@ async def _send_topup_instructions(ctx: Context) -> bool:
 async def _approved(ctx: Context) -> bool:
     if ctx.fulfilment.approved_by is None:
         return False
+    if ctx.fulfilment.mode == DeliveryMode.resale.value:
+        set_state(ctx.fulfilment, FulfilmentState.pending)  # buys on the next step
+        return True
     set_state(ctx.fulfilment, FulfilmentState.reserved)
+    return True
+
+
+async def _resale(ctx: Context) -> bool:
+    """Buy on FunPay (once per order), send what it delivered, then mark delivered."""
+    f, s, order = ctx.fulfilment, ctx.session, ctx.order
+    listing = await s.get(Listing, order.listing_id) if order.listing_id else None
+    if listing is None:
+        raise ConnectorError("The order has no listing to buy for.", retryable=False)
+    try:
+        purchase, lines = await resale.purchase_for(s, ctx.platform, f, listing)
+    except resale.ResaleError as exc:
+        set_state(f, FulfilmentState.needs_attention)
+        f.last_error = str(exc)
+        note(s, f, "resale_failed", f"Not delivered: {exc}")
+        events.publish(
+            s,
+            "order.delivery_failed",
+            {"order": order.remote_id, "error": str(exc)},
+            store_id=f.store_id,
+        )
+        return False
+    note(
+        s,
+        f,
+        "resale_bought",
+        f"Bought on FunPay: order {purchase.funpay_order} ({purchase.price} USD).",
+        funpay_order=purchase.funpay_order,
+    )
+    if not await _credentials_already_sent(ctx, [lines[0]]):
+        template = listing.delivery_template or ctx.settings.message_template
+        text = messages.fill(template, items="\n".join(lines), quantity=1, order=order.remote_id)
+        await _send(ctx, text, kind="delivery")
+    set_state(f, FulfilmentState.sent)
+    note(s, f, "sent", "What FunPay delivered was sent to the buyer in the chat.")
     return True
 
 

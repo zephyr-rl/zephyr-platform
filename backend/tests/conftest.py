@@ -73,6 +73,8 @@ async def app_platform(settings: Settings) -> AsyncIterator[tuple[object, Platfo
             f'"{t}"'
             for t in (
                 "review_reminders",
+                "resale_purchases",
+                "funpay_accounts",
                 "notification_deliveries",
                 "notification_rules",
                 "notification_channels",

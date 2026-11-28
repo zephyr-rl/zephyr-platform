@@ -430,12 +430,107 @@ function BackupsCard() {
   );
 }
 
+interface FunPayStatus {
+  connected: boolean;
+  username: string | null;
+  balance: string | null;
+  key_hint: string | null;
+  checked_at: string | null;
+  last_error: string | null;
+}
+
+function FunPayCard() {
+  const queryClient = useQueryClient();
+  const status = useQuery({ queryKey: ["funpay"], queryFn: () => api<FunPayStatus>("/resale/funpay") });
+  const [key, setKey] = useState("");
+  const done = async (message: string) => {
+    await queryClient.invalidateQueries({ queryKey: ["funpay"] });
+    setKey("");
+    toast.success(message);
+  };
+  const save = useMutation({
+    mutationFn: () => api<FunPayStatus>("/resale/funpay", { method: "PUT", body: { golden_key: key.trim() } }),
+    onSuccess: (s) => done(`FunPay connected as ${s.username ?? "?"}`),
+    onError: (e) => toast.error("Could not connect FunPay", { description: e.message }),
+  });
+  const refresh = useMutation({
+    mutationFn: () => api<FunPayStatus>("/resale/funpay/refresh", { method: "POST" }),
+    onSuccess: (s) => (s.last_error ? toast.error("FunPay", { description: s.last_error }) : done(`Balance: ${s.balance ?? "?"} USD`)),
+    onError: (e) => toast.error("Could not read FunPay", { description: e.message }),
+  });
+  const remove = useMutation({
+    mutationFn: () => api<void>("/resale/funpay", { method: "DELETE" }),
+    onSuccess: () => done("FunPay disconnected"),
+  });
+  const s = status.data;
+  return (
+    <Card title="FunPay (resale)">
+      <div className="flex flex-col gap-3 p-4">
+        <p className="text-[13px] text-muted">
+          Resale listings buy on FunPay with this account&apos;s balance. Paste the <span className="font-mono">golden_key</span> cookie of your FunPay session; it is checked, then saved encrypted and never shown again.
+        </p>
+        {s?.connected && (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-[13px]">
+            <span>
+              Account: <span className="font-medium">{s.username ?? "?"}</span>
+            </span>
+            <span>
+              Balance: <span className="tabular font-medium">{s.balance ?? "?"} USD</span>
+            </span>
+            <span className="text-muted">Key {s.key_hint}</span>
+            {s.checked_at && <span className="text-muted">Checked {fmt(s.checked_at)}</span>}
+          </div>
+        )}
+        {s?.last_error && (
+          <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-[13px] text-danger">
+            {s.last_error}
+          </p>
+        )}
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <TextField
+            label={s?.connected ? "Replace the golden_key" : "golden_key"}
+            type="password"
+            autoComplete="off"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            className="min-w-72 flex-1"
+          />
+          <Button type="submit" variant="primary" busy={save.isPending} disabled={key.trim().length < 16}>
+            {s?.connected ? "Replace" : "Connect"}
+          </Button>
+          {s?.connected && (
+            <>
+              <Button type="button" busy={refresh.isPending} onClick={() => refresh.mutate()}>
+                Check balance
+              </Button>
+              <ConfirmDialog
+                trigger={<Button type="button" variant="ghost">Disconnect</Button>}
+                title="Disconnect FunPay?"
+                description="Resale listings stop buying: their sales wait in Orders → Needs you."
+                confirmLabel="Disconnect"
+                onConfirm={() => remove.mutate()}
+              />
+            </>
+          )}
+        </form>
+      </div>
+    </Card>
+  );
+}
+
 export function SettingsPage() {
   return (
     <>
       <h1 className="text-[22px] font-medium">Settings</h1>
       <StoresCard />
       <ConnectionsCard />
+      <FunPayCard />
       <PasswordCard />
       <SessionsCard />
       <BackupsCard />

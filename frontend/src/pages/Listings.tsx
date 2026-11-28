@@ -34,7 +34,8 @@ import {
 import { useStores } from "@/lib/session";
 import { plural } from "@/lib/stock";
 
-const dateTime = new Intl.DateTimeFormat(undefined, { hourCycle: "h23",
+const dateTime = new Intl.DateTimeFormat(undefined, {
+  hourCycle: "h23",
   dateStyle: "medium",
   timeStyle: "short",
 });
@@ -65,6 +66,11 @@ const MODES: { value: DeliveryMode; label: string; help: string }[] = [
     value: "text",
     label: "Message only",
     help: "Only the message below is sent; no stock is used.",
+  },
+  {
+    value: "resale",
+    label: "Resale (FunPay)",
+    help: "Each sale buys one unit of a FunPay lot with your FunPay balance and sends the buyer what it delivers.",
   },
 ];
 
@@ -178,10 +184,18 @@ function EditListing({
     listing.restock_target ? String(listing.restock_target) : "",
   );
   const [autoResume, setAutoResume] = useState(listing.auto_resume);
+  const [resaleOffer, setResaleOffer] = useState(
+    listing.resale_offer_id
+      ? `https://funpay.com/en/lots/offer?id=${listing.resale_offer_id}`
+      : "",
+  );
+  const [resaleMax, setResaleMax] = useState(listing.resale_max_price ?? "");
   const modes =
     listing.kind === "topup"
       ? MODES.filter((m) => m.value === "manual" || m.value === "text")
-      : MODES;
+      : listing.kind === "item"
+        ? MODES
+        : MODES.filter((m) => m.value !== "resale");
 
   const save = useMutation({
     mutationFn: async () => {
@@ -202,6 +216,8 @@ function EditListing({
               ? { restock_target: Number(target) }
               : { clear_restock_target: true }),
             auto_resume: autoResume,
+            ...(resaleOffer.trim() ? { resale_offer: resaleOffer.trim() } : {}),
+            ...(resaleMax ? { resale_max_price: resaleMax } : {}),
           },
         },
       );
@@ -264,6 +280,8 @@ function EditListing({
       restockOn,
       target,
       autoResume,
+      resaleOffer,
+      resaleMax,
       reset,
     ],
   );
@@ -352,7 +370,40 @@ function EditListing({
           </fieldset>
         )}
 
-        {listing.kind !== "topup" && (
+        {mode === "resale" && (
+          <div className="flex flex-col gap-3 rounded-md border border-line-strong p-3">
+            <div className="text-[13px] text-muted">
+              Paid from the FunPay balance (Settings → FunPay). Nothing is
+              bought until the buyer confirms, when that is asked; the price is
+              checked first and never goes over your limit. If FunPay goes over
+              it, you get a Resale alert.
+            </div>
+            <div className="flex flex-wrap gap-4">
+              <TextField
+                label="FunPay lot"
+                placeholder="https://funpay.com/en/lots/offer?id=…"
+                value={resaleOffer}
+                onChange={(e) => setResaleOffer(e.target.value)}
+                className="min-w-72 flex-1"
+              />
+              <TextField
+                label="Most you pay (USD)"
+                inputMode="decimal"
+                placeholder="3.50"
+                value={resaleMax}
+                onChange={(e) => setResaleMax(e.target.value.replace(",", "."))}
+                className="w-44"
+              />
+            </div>
+            {listing.resale_price && (
+              <p className="text-[13px] text-muted">
+                FunPay price now: {listing.resale_price} USD
+              </p>
+            )}
+          </div>
+        )}
+
+        {listing.kind !== "topup" && mode !== "resale" && (
           <div className="flex flex-wrap gap-4">
             <div className="flex min-w-64 flex-1 flex-col gap-1.5">
               <label htmlFor="pool" className="text-[13px] text-muted">
@@ -409,12 +460,16 @@ function EditListing({
             label={
               mode === "text"
                 ? "Message to send"
-                : "Delivery message (optional)"
+                : mode === "resale"
+                  ? "Message to the buyer"
+                  : "Delivery message (optional)"
             }
             hint={
               mode === "text"
                 ? undefined
-                : "Leave empty to use the store's default message. {items} is replaced by the accounts."
+                : mode === "resale"
+                  ? "{items} is replaced by what FunPay delivered (the account and password)."
+                  : "Leave empty to use the store's default message. {items} is replaced by the accounts."
             }
             value={template}
             onChange={(e) => setTemplate(e.target.value)}

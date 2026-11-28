@@ -15,6 +15,7 @@ from app.listings import groups, schedule, service
 from app.listings.models import DeliveryMode, Listing
 from app.modules.restock import service as restock
 from app.orders.models import Fulfilment, Order
+from app.resale import service as resale
 from app.stock.models import StockPool
 from app.stores.models import MarketplaceConnection, StoreModule
 from app.stores.service import NotFound as StoreNotFound
@@ -57,6 +58,10 @@ class ListingOut(BaseModel):
     schedule_off: str | None  # "HH:MM", store time
     schedule_on: str | None
     schedule_note: str | None
+    resale_offer_id: str | None
+    resale_max_price: str | None
+    resale_price: str | None  # last FunPay price seen (USD)
+    resale_price_at: datetime | None
 
 
 class ListingPatch(BaseModel):
@@ -72,6 +77,10 @@ class ListingPatch(BaseModel):
     restock_target: int | None = Field(None, ge=1, le=100)
     clear_restock_target: bool = False
     auto_resume: bool | None = None
+    resale_offer: str | None = Field(
+        None, max_length=300, description="FunPay lot link or number (resale)."
+    )
+    resale_max_price: Decimal | None = Field(None, gt=0, le=10000)
 
 
 class ScheduleIn(BaseModel):
@@ -167,6 +176,10 @@ async def _out(session: SessionDep, listings: list[Listing]) -> list[ListingOut]
             schedule_off=f"{x.schedule_off:%H:%M}" if x.schedule_off else None,
             schedule_on=f"{x.schedule_on:%H:%M}" if x.schedule_on else None,
             schedule_note=x.schedule_note,
+            resale_offer_id=x.resale_offer_id,
+            resale_max_price=str(x.resale_max_price) if x.resale_max_price is not None else None,
+            resale_price=f"{x.resale_price:.2f}" if x.resale_price is not None else None,
+            resale_price_at=x.resale_price_at,
         )
         for x in listings
     ]
@@ -219,8 +232,13 @@ async def update(
     if body.clear_restock_target:
         changes["restock_target"] = None
     try:
+        if "resale_offer" in changes:
+            raw = changes.pop("resale_offer").strip()
+            changes["resale_offer_id"] = resale.offer_id_from(raw) if raw else None
         listing = await service.get_listing(session, store_id, listing_id)
         await service.update_listing(session, auth.actor, listing, changes)
+    except resale.ResaleError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     except service.NotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     except service.ListingError as exc:

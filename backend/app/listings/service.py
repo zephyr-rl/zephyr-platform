@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -125,6 +126,8 @@ SETTINGS = (
     "restock_enabled",
     "restock_target",
     "auto_resume",
+    "resale_offer_id",
+    "resale_max_price",
 )
 
 
@@ -190,6 +193,21 @@ async def update_listing(
     ):
         # (Top-ups fall back to the instructions set in the Top-Ups module.)
         raise ListingError("Message-only delivery needs the message to send.")
+    if mode is DeliveryMode.resale:
+        if listing.kind != OfferKind.item.value:
+            raise ListingError("Resale is for custom item listings.")
+        if not merged["resale_offer_id"]:
+            raise ListingError("Resale needs the FunPay lot to buy.")
+        if merged["resale_max_price"] is None or Decimal(str(merged["resale_max_price"])) <= 0:
+            raise ListingError("Resale needs the most you will pay on FunPay (USD).")
+        if int(merged["units_per_sale"]) != 1:
+            raise ListingError("Resale buys one unit per sale: set units per sale to 1.")
+        if not (merged["delivery_template"] or "").strip():
+            raise ListingError(
+                "Resale needs the message to the buyer, with {items} where the account goes."
+            )
+    if merged["resale_offer_id"] is not None and not str(merged["resale_offer_id"]).isdigit():
+        raise ListingError("The FunPay lot must be its number (or paste the link).")
     if not 1 <= int(merged["units_per_sale"]) <= 100:
         raise ListingError("Units per sale must be between 1 and 100.")
     if merged["restock_target"] is not None and not 1 <= int(merged["restock_target"]) <= 100:
@@ -229,4 +247,6 @@ async def update_listing(
 
 
 def _plain(value: Any) -> Any:
-    return value.value if isinstance(value, DeliveryMode) else value
+    if isinstance(value, DeliveryMode):
+        return value.value
+    return str(value) if isinstance(value, Decimal) else value
