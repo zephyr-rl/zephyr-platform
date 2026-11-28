@@ -537,3 +537,10 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - Top-ups are "predefined offers": `PUT api/predefinedOffersUser/me/{id}/pause|resume` (checked live on an already-paused offer: PUT answers 400 "To pause an offer it must be active.", POST answers 405). A 400 on pause/resume is now checked against the live state and accepted when the offer is already there.
 - The schedule reads the live state of the offers it is about to change before acting (if the read fails it tries again the next minute).
 - Test added; 358 pass.
+
+## 2026-11-28 — Daily report: new layout (owner: "todas", in English)
+
+- Fixed all five points: fields the old panel had turned off are gone (date line/time zone, orders, accounts delivered, per-pool stock); offers are named short (first run of words between emojis/separators, seller warnings like "linking/check/not working" skipped, 45 chars) and added up across platforms with the platforms listed ("Credits (PC, PlayStation)"), top 8 by revenue + "… and N more"; the right words per type ("🚀 Top-ups: 10 in 10 orders", "📦 Custom items: 1 sale", "🎮 Accounts (instant): 4 in 4 orders").
+- Fields now: Revenue, Cancelled, By product type, By listing, Stock at closing (total), Status (orders waiting for the owner, a real count). New variables `stock_total`, `status`.
+- Migration e8b3c1f6a2d4 moves the saved daily-report rules still on a generated template to the new one (edited templates untouched). The legacy settings importer maps the old toggles to the new field names.
+- Tests updated/added; 359 pass.

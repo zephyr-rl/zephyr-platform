@@ -56,7 +56,8 @@ DAILY_FIELDS = {
     "showProductBreakdown": "📊 By product type",
     "showOffersBreakdown": "🏷️ By listing",
     "showStockSummary": "💾 Stock at closing",
-    "showCancelledOrders": "⚠️ Cancelled / refunded",
+    "showCancelledOrders": "⚠️ Cancelled",
+    "showSystemStatus": "⚡ Status",
 }
 
 

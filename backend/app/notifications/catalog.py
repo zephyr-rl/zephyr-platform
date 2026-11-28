@@ -149,15 +149,17 @@ EVENTS: dict[str, EventInfo] = {
                 "level": ("Day level by accounts delivered", "Standard"),
                 "by_type": (
                     "Breakdown by product type",
-                    "Accounts (instant): 30 accounts in 25 orders, $280.00 USD\n"
-                    "Items: 22 accounts in 12 orders, $132.50 USD",
+                    "• 🚀 Top-ups: 10 in 10 orders — $48.46 USD\n"
+                    "• 🎮 Accounts (instant): 4 in 4 orders — $9.70 USD",
                 ),
                 "by_listing": (
                     "Breakdown by listing",
-                    "Fortnite account, 50+ skins: 30 accounts in 25 orders, $280.00 USD\n"
-                    "Twitch drops bundle: 22 accounts in 12 orders, $132.50 USD",
+                    "• $48.46 USD — Credits (PC, PlayStation) · 10 orders\n"
+                    "• $30.00 USD — 113 DROPS · 1 order",
                 ),
                 "stock": ("Stock per pool at closing", "Fortnite accounts: 41\nTwitch drops: 120"),
+                "stock_total": ("Accounts in stock at closing (all pools)", "5,514 accounts"),
+                "status": ("Orders waiting for you", "✅ No orders waiting"),
                 "cancelled": ("Cancelled or refunded orders", "2 ($14.98 USD)"),
             },
             group="Reports",
@@ -246,16 +248,15 @@ PRESETS: tuple[Preset, ...] = (
         "report.daily_ready",
         {
             "title": "📊 Daily sales summary",
-            "description": "Sales of **{date}** in {store}.\nTime zone: **{timezone}**.",
+            "description": "Sales of **{date}** in {store}.",
             "color": "#F1C40F",
             "fields": [
                 _f("💰 Revenue", "**{revenue}**"),
-                _f("📦 Orders", "**{orders}**"),
-                _f("🏆 Accounts delivered", "**{accounts}** ({level})"),
+                _f("⚠️ Cancelled", "{cancelled}"),
                 _f("📊 By product type", "{by_type}", False),
                 _f("🏷️ By listing", "{by_listing}", False),
-                _f("💾 Stock at closing", "{stock}", False),
-                _f("⚠️ Cancelled / refunded", "{cancelled}", False),
+                _f("💾 Stock at closing", "{stock_total}"),
+                _f("⚡ Status", "{status}"),
             ],
             "footer": "Zephyr Platform • Daily report",
         },

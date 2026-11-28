@@ -215,9 +215,11 @@ async def test_daily_report_is_produced_exactly_once(
     p = events[0].payload
     assert p["revenue"] == "$37.50 USD" and p["orders"] == "5" and p["accounts"] == "9"
     assert p["date"] == "Nov 14, 2026" and p["cancelled"] == "1 ($10.00 USD)"
-    assert "Twitch drops bundle: 6 accounts in 1 orders, $8.50 USD" in p["by_listing"]
-    assert "Rocket Pass: 1 top-ups in 1 orders" in p["by_listing"]
-    assert p["stock"] == "Fortnite accounts: 7"
+    assert "• $8.50 USD — Twitch drops bundle · 1 order" in p["by_listing"]
+    assert "• $5.00 USD — Rocket Pass · 1 order" in p["by_listing"]
+    assert "• 🚀 Top-ups: 1 in 1 order — $5.00 USD" in p["by_type"]
+    assert p["stock"] == "Fortnite accounts: 7" and p["stock_total"] == "7 accounts"
+    assert p["status"] == "✅ No orders waiting"
 
     with pytest.raises(DBAPIError):
         await session.execute(update(DailyReport).values(summary={}))
@@ -254,3 +256,22 @@ async def test_daily_reports_table_rejects_changes(session: AsyncSession, book: 
     with pytest.raises(DBAPIError):
         await session.execute(text("UPDATE daily_reports SET day = day + 1"))
     await session.rollback()
+
+
+def test_offer_names_are_short_and_added_up_across_platforms() -> None:
+    from app.modules.reports.service import _listing_lines, short_title
+
+    assert short_title("💜113 DROPS 💜[ 29x🔴Import | 27x🟡Exotic ]") == "113 DROPS"
+    assert short_title("MULTIPLE LINKING NOT WORKING💜41 DROPS 💜[ 9x") == "41 DROPS"
+    assert short_title("Ranked Ready Driver Challenges DONE ✅💯 Handmade") == (
+        "Ranked Ready Driver Challenges DONE"
+    )
+    rows = [
+        {"title": "Credits", "platform": "PC", "orders": 9, "revenue": "43.67"},
+        {"title": "Credits", "platform": "PlayStation", "orders": 1, "revenue": "4.79"},
+        {"title": "💜113 DROPS 💜[ 29x", "platform": "Rocket League", "orders": 1, "revenue": "30"},
+    ]
+    assert _listing_lines(rows, "USD") == [
+        "• $48.46 USD — Credits (PC, PlayStation) · 10 orders",
+        "• $30.00 USD — 113 DROPS · 1 order",
+    ]

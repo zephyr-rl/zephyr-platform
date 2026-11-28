@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+import unicodedata
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -21,10 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import events
 from app.core.db import utcnow
 from app.core.platform import Platform
-from app.listings.models import Listing
+from app.listings.models import DEVICES, Listing
 from app.modules.catalog import ReportsSettings
 from app.modules.reports.models import DailyReport
-from app.orders.models import Fulfilment, Order
+from app.orders.models import Fulfilment, FulfilmentState, Order
 from app.stock.models import ItemState, StockItem, StockPool
 from app.stores.models import Store, StoreModule
 
@@ -175,6 +177,7 @@ async def summarize(session: AsyncSession, store: Store, start: date, end: date)
             {
                 "listing_id": listing.id if listing else None,
                 "title": (listing.title if listing else order.offer_title) or "Unknown offer",
+                "platform": _platform_name(listing),
                 "type": kind,
                 "orders": 0,
                 "units": 0,
@@ -213,19 +216,93 @@ async def summarize(session: AsyncSession, store: Store, start: date, end: date)
     }
 
 
-def report_variables(store: Store, day: date, summary: dict[str, Any]) -> dict[str, Any]:
+TYPE_LINES = {
+    "topups": ("🚀", "Top-ups"),
+    "items": ("📦", "Custom items"),
+    "accounts_instant": ("🎮", "Accounts (instant)"),
+    "accounts": ("🎮", "Accounts"),
+    "other": ("•", "Other"),
+}
+MAX_LISTING_LINES = 8
+SHORT_TITLE = 45
+# Warnings sellers put in titles; never the name of the offer.
+_NOT_A_NAME = re.compile(r"linking|restriction|not working|check", re.IGNORECASE)
+_CUT = set("[]|•‼(){}")
+
+
+def _platform_name(listing: Listing | None) -> str | None:
+    if listing is None:
+        return None
+    if listing.device:
+        return DEVICES.get(listing.device, listing.device)
+    return listing.platform or None
+
+
+def short_title(title: str) -> str:
+    """The name of an offer without decoration: the first run of words between emojis or
+    separators ("💜113 DROPS 💜[ 29x…" → "113 DROPS")."""
+    parts: list[str] = []
+    current: list[str] = []
+    for ch in title:
+        cat = unicodedata.category(ch)
+        if ch in _CUT or cat in ("So", "Sk", "Cf", "Cs", "Co", "Mn") or ord(ch) >= 0x1F000:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    for part in parts:
+        text = " ".join(part.split()).strip(" -\u2013\u2014:,.&")
+        if any(c.isalnum() for c in text) and not _NOT_A_NAME.search(text):
+            return text if len(text) <= SHORT_TITLE else text[: SHORT_TITLE - 1].rstrip() + "…"
+    return title[:SHORT_TITLE]
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _type_line(r: dict[str, Any], cur: str) -> str:
+    emoji, label = TYPE_LINES.get(r["type"], ("•", r["label"]))
+    amount = _money(Decimal(r["revenue"]), cur)
+    if r["type"] == "items":
+        what = _plural(r["orders"], "sale")
+    else:
+        what = f"{r['units']} in {_plural(r['orders'], 'order')}"
+    return f"• {emoji} {label}: {what} — {amount}"
+
+
+def _listing_lines(rows: list[dict[str, Any]], cur: str) -> list[str]:
+    """One line per offer name: the same offer on several platforms is added up."""
+    grouped: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        name = short_title(r["title"])
+        g = grouped.setdefault(name, {"revenue": Decimal("0"), "orders": 0, "platforms": []})
+        g["revenue"] += Decimal(r["revenue"])
+        g["orders"] += r["orders"]
+        if r.get("platform") and r["platform"] not in g["platforms"]:
+            g["platforms"].append(r["platform"])
+    ordered = sorted(
+        grouped.items(), key=lambda kv: (kv[1]["revenue"], kv[1]["orders"]), reverse=True
+    )
+    lines = []
+    for name, g in ordered[:MAX_LISTING_LINES]:
+        where = f" ({', '.join(g['platforms'])})" if len(g["platforms"]) > 1 else ""
+        lines.append(
+            f"• {_money(g['revenue'], cur)} — {name}{where} · {_plural(g['orders'], 'order')}"
+        )
+    if len(ordered) > MAX_LISTING_LINES:
+        lines.append(f"• … and {len(ordered) - MAX_LISTING_LINES} more")
+    return lines
+
+
+def report_variables(
+    store: Store, day: date, summary: dict[str, Any], waiting: int = 0
+) -> dict[str, Any]:
     """The values of the daily report template."""
     cur = summary["currency"]
-
-    def line(r: dict[str, Any], name: str) -> str:
-        noun = "top-ups" if r.get("type") == "topups" else "accounts"
-        amount = _money(Decimal(r["revenue"]), cur)
-        return f"{name}: {r['units']} {noun} in {r['orders']} orders, {amount}"
-
-    listings = [line(r, r["title"]) for r in summary["by_listing"]]
-    if len(listings) > 15:
-        listings = [*listings[:15], f"… and {len(listings) - 15} more"]
     cancelled = summary["cancelled_orders"]
+    stock_total = sum(int(s["available"]) for s in summary["stock"])
     return {
         "day": day.isoformat(),
         "date": day.strftime("%b %d, %Y"),
@@ -234,16 +311,41 @@ def report_variables(store: Store, day: date, summary: dict[str, Any]) -> dict[s
         "orders": str(summary["orders"]),
         "accounts": str(summary["accounts"]),
         "level": level(summary["accounts"]),
-        "by_type": "\n".join(line(r, r["label"]) for r in summary["by_type"]) or "No sales",
-        "by_listing": "\n".join(listings) or "No sales",
+        "by_type": "\n".join(_type_line(r, cur) for r in summary["by_type"]) or "No sales",
+        "by_listing": "\n".join(_listing_lines(summary["by_listing"], cur)) or "No sales",
         "stock": "\n".join(f"{s['pool']}: {s['available']}" for s in summary["stock"])
         or "No pools",
+        "stock_total": _plural(stock_total, "account").replace(
+            str(stock_total), f"{stock_total:,}", 1
+        ),
+        "status": "✅ No orders waiting"
+        if waiting == 0
+        else f"⚠️ {_plural(waiting, 'order')} waiting for you",
         "cancelled": (
             f"{cancelled} ({_money(Decimal(summary['cancelled_amount']), cur)})"
             if cancelled
             else "None"
         ),
     }
+
+
+async def waiting_orders(session: AsyncSession, store_id: int) -> int:
+    """Orders that need the owner right now."""
+    return int(
+        await session.scalar(
+            select(func.count(Fulfilment.id)).where(
+                Fulfilment.store_id == store_id,
+                Fulfilment.state.in_(
+                    [
+                        FulfilmentState.needs_attention,
+                        FulfilmentState.awaiting_approval,
+                        FulfilmentState.awaiting_owner,
+                    ]
+                ),
+            )
+        )
+        or 0
+    )
 
 
 async def _settings(session: AsyncSession, store_id: int) -> ReportsSettings:
@@ -292,7 +394,10 @@ async def run_daily(platform: Platform, store_id: int, now: datetime | None = No
         if report_id is None:
             return None  # another worker made it
         events.publish(
-            session, "report.daily_ready", report_variables(store, day, summary), store_id=store_id
+            session,
+            "report.daily_ready",
+            report_variables(store, day, summary, await waiting_orders(session, store_id)),
+            store_id=store_id,
         )
         await session.commit()
         return day
