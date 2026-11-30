@@ -487,3 +487,47 @@ async def test_closed_offer_with_accounts_is_left_alone(
     result = await vault.run()
     assert result.uploaded == 0 and not result.resumed
     assert "Closed with accounts in the vault" in result.summary
+
+
+async def test_when_every_account_is_refused_nothing_is_set_aside(
+    session: AsyncSession, vault: Vault
+) -> None:
+    """Found in production: Eldorado refused all Ranked Ready accounts (the request lacked the
+    e-mail details), and every account in the pool was quarantined."""
+    await vault.setup(session)
+    for _ in range(3):
+        vault.market.fail_next("vault_add", ConnectorError("HTTP 400", retryable=False, status=400))
+    result = await vault.run()
+    assert result.uploaded == 0 and result.quarantined == 0
+    assert "refuses every account" in result.summary
+    assert await vault.states(session) == {"available": 5}
+    alerts = list(
+        await session.scalars(select(OutboxEvent).where(OutboxEvent.type == "system.error"))
+    )
+    assert len(alerts) == 1
+
+
+async def test_email_password_accounts_are_sent_with_their_email_details(
+    session: AsyncSession, vault: Vault
+) -> None:
+    """Ranked Ready accounts are "email:password": the old system sent them as the original
+    e-mail too, and Eldorado refuses the offer's uploads without it."""
+    await vault.setup(session, accounts=0, target=1)
+    body = "me@inbox.lv:pw1"
+    await stock.commit_import(
+        session,
+        vault.platform,
+        ACTOR,
+        vault.store_id,
+        vault.pool_id,
+        body,
+        expected_sha256=stock.text_digest(body),
+    )
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None
+    listing.include_email_details = True
+    await session.commit()
+    result = await vault.run()
+    assert result.uploaded == 1
+    [entry] = vault.market.vault[OFFER]
+    assert (entry.email, entry.email_password) == ("me@inbox.lv", "pw1")

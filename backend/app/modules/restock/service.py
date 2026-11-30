@@ -342,12 +342,18 @@ async def _resolve_pending(
 
 def _entry(listing: Listing, revealed: stock.RevealedItem) -> VaultEntry:
     extra = revealed.extra
-    with_email = listing.include_email_details and bool(extra.get("email"))
+    email, email_password = extra.get("email"), extra.get("email_password")
+    if listing.include_email_details and not email and "@" in revealed.login:
+        # "email:password" accounts (Ranked Ready): the login is the original e-mail and its
+        # password is the same, as the old system sent them. Eldorado refuses (HTTP 400) an
+        # offer with original e-mail when the e-mail details are missing.
+        email, email_password = revealed.login, revealed.password
+    with_email = listing.include_email_details and bool(email)
     return VaultEntry(
         login=revealed.login,
         password=revealed.password,
-        email=extra.get("email") if with_email else None,
-        email_password=extra.get("email_password") if with_email else None,
+        email=email if with_email else None,
+        email_password=email_password if with_email else None,
         email_provider_url=extra.get("email_provider") if with_email else None,
         additional_info=(listing.vault_additional_info or "").strip() or None,
     )
@@ -403,10 +409,13 @@ async def _upload(
 ) -> None:
     assert listing.pool_id is not None
     skipped = 0
+    # Accounts refused (HTTP 400) in this pass, set aside only once another account is accepted:
+    # if the next one is refused too, the problem is the offer or the request, not the accounts.
+    refused: list[StockItem] = []
     while result.uploaded < needed:
         pool = await stock.get_pool(session, listing.store_id, listing.pool_id, lock=True)
         before = await _available(session, pool.id)
-        item = await _next_item(session, pool.id, [])
+        item = await _next_item(session, pool.id, [r.id for r in refused])
         if item is None:
             result.notes.append(f"{pool.name} has no available accounts.")
             await session.commit()
@@ -456,31 +465,23 @@ async def _upload(
             upload.state = VaultUploadState.failed
             upload.resolved_at = utcnow()
             if exc.status == 400:
-                # The marketplace refuses this account (often: sold or uploaded before). It is
-                # set aside so it does not block the pool, and the next account is tried.
-                item.state = ItemState.quarantined
-                item.note = f"Refused by the marketplace: {str(exc)[:200]}"
+                item.state = ItemState.available
                 session.add(
-                    _event(
-                        item,
-                        "quarantined",
-                        "reserved",
-                        "quarantined",
-                        listing,
-                        error=str(exc)[:300],
-                    )
+                    _event(item, "released", "reserved", "available", listing, error=str(exc)[:300])
                 )
-                events.publish(
-                    session,
-                    "stock.quarantined",
-                    {"count": 1, "reason": "refused by the marketplace", "listing_id": listing.id},
-                    store_id=listing.store_id,
-                )
+                refused.append(item)
                 await session.commit()
-                result.quarantined += 1
-                skipped += 1
-                if skipped >= MAX_SKIPPED:
-                    result.notes.append("Too many accounts were refused; stopped.")
+                if len(refused) >= 2:
+                    message = (
+                        f"The marketplace refuses every account for “{listing.title[:60]}” "
+                        f"({str(exc)[:160]}). Nothing was set aside; check the offer."
+                    )
+                    if message not in (listing.last_restock_note or ""):
+                        events.publish(
+                            session, "system.error", {"message": message}, store_id=listing.store_id
+                        )
+                        await session.commit()
+                    result.notes.append(message)
                     return
                 continue
             item.state = ItemState.available
@@ -496,6 +497,23 @@ async def _upload(
         upload.resolved_at = utcnow()
         item.state = ItemState.delivered
         session.add(_event(item, "uploaded", "reserved", "delivered", listing))
+        for bad in refused:  # another account went in: these ones were refused for themselves
+            bad.state = ItemState.quarantined
+            bad.note = "Refused by the marketplace (HTTP 400) while other accounts were accepted."
+            session.add(_event(bad, "quarantined", "available", "quarantined", listing))
+            result.quarantined += 1
+        if refused:
+            events.publish(
+                session,
+                "stock.quarantined",
+                {
+                    "count": len(refused),
+                    "reason": "refused by the marketplace",
+                    "listing_id": listing.id,
+                },
+                store_id=listing.store_id,
+            )
+            refused.clear()
         await session.commit()
         in_vault.add(_norm(revealed.login))
         result.uploaded += 1

@@ -576,3 +576,8 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
   - Failed upload attempts no longer block a later upload of the same account: the unique rule is now one non-failed row per account (`uq_vault_uploads_item_live`, migration b4e6a8c0d2f3); I1 holds. An account that already has a live upload is quarantined, never sent twice.
   - Restock treats a closed offer like a paused one: closed with an empty vault (sold out) is restocked and turned back on (auto-resume); closed with accounts left is left alone.
 - Tests: 4 new/updated restock tests; 371 pass.
+- Follow-up the same day: after deploying, restock quarantined all 57 available Ranked Ready accounts: Eldorado refused every one (HTTP 400) because the platform sent no e-mail details. Ranked Ready accounts are "email:password" and the offer has the original e-mail; the old system sent the login/password as the e-mail details too. Fixes:
+  - Restock sends an "email:password" account's login and password as its e-mail details when the listing includes e-mail details.
+  - A refused account is set aside only once another account is accepted in the same pass; if two in a row are refused, nothing is set aside, the pass stops and one "System error" alert says the marketplace refuses every account.
+  - The 57 accounts were put back on sale (scripts/cutover/unquarantine.py). 2 accounts quarantined by "an earlier upload could not be confirmed" were left for the owner to check.
+  - Tests: 2 more; 373 pass.
