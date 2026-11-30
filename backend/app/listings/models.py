@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -19,6 +20,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -112,6 +114,8 @@ class Listing(TimestampMixin, Base):
     vault_count: Mapped[int | None] = mapped_column(Integer)
     last_restock_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_restock_note: Mapped[str | None] = mapped_column(Text)
+    # When the marketplace takes the offer down unless renewed (read with the offers).
+    remote_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Resale: the FunPay lot bought for each sale, the most it may cost, the last price seen.
     resale_offer_id: Mapped[str | None] = mapped_column(String(40))
     resale_max_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
@@ -141,6 +145,14 @@ class VaultUpload(Base):
     """One stock item sent to a listing's vault. Replaces the old "upload ledger"."""
 
     __tablename__ = "vault_uploads"
+    __table_args__ = (
+        Index(
+            "uq_vault_uploads_item_live",
+            "item_id",
+            unique=True,
+            postgresql_where=text("state <> 'failed'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     store_id: Mapped[int] = mapped_column(
@@ -149,9 +161,10 @@ class VaultUpload(Base):
     listing_id: Mapped[int] = mapped_column(
         ForeignKey("listings.id", ondelete="RESTRICT"), nullable=False, index=True
     )
-    # I1: an item is uploaded at most once, to one listing, ever.
+    # I1: an item is uploaded at most once, to one listing, ever: one row per item that is not
+    # "failed" (uq_vault_uploads_item_live). Failed attempts stay as history.
     item_id: Mapped[int] = mapped_column(
-        ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False, unique=True
+        ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     state: Mapped[VaultUploadState] = mapped_column(
         Enum(

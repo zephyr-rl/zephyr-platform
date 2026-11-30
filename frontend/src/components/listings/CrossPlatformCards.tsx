@@ -14,6 +14,7 @@ import {
   TextField,
 } from "@/components/ui";
 import { api, type Listing, type ListingCard, type StockPool } from "@/lib/api";
+import { Expiry } from "@/components/listings/OfferCards";
 
 const PLATFORMS = [
   { key: "pc", label: "PC" },
@@ -37,11 +38,17 @@ function stateBadge(d: ListingCard["devices"][number]) {
       </span>
     );
   if (d.removed_remotely) return <Badge tone="danger">Gone</Badge>;
-  if (d.remote_state === "active") return <Badge tone="success">Active</Badge>;
   return (
-    <Badge tone="warning">
-      {d.remote_state === "paused" ? "Paused" : "Closed"}
-    </Badge>
+    <span className="inline-flex items-center gap-2">
+      {d.remote_state === "active" ? (
+        <Badge tone="success">Active</Badge>
+      ) : (
+        <Badge tone="warning">
+          {d.remote_state === "paused" ? "Paused" : "Closed"}
+        </Badge>
+      )}
+      <Expiry at={d.remote_expires_at} />
+    </span>
   );
 }
 

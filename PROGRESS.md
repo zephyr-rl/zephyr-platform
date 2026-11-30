@@ -563,3 +563,16 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - The buyer gets the store's default delivery message (or the listing's own, now optional) with the login and password read from the seller's delivery ("Twitch☑️Логин(login): …☑️ Пароль(password): …☑️") in the usual account block. If the delivery has no readable login and password, nothing is sent: the order waits in Needs you with an alert.
 - Alert rules for Zephyr sent to the "Zephyr chat" channel: Delivery needs you, System error, Resale alert (scripts/cutover/alert_rules.py).
 - Tests: 9 resale tests; 368 pass.
+
+## 2026-11-30 — Listings out of step with Eldorado; restock stuck on Ranked Ready
+
+- Owner's report: Eldorado showed Ranked Ready PC Active (4), PlayStation Paused + Expired (1), Xbox Closed; the platform showed PC 5/5, Xbox Active 4/5 and an HTTP 400.
+- Causes found:
+  1. Offers were only read when "Read offers from marketplace" was pressed (last: 11/23), so state, quantity and expiry were old.
+  2. On 11/28 Eldorado refused one Ranked Ready account (HTTP 400; it was in stock but also in the old system's extraction history). Restock put it back in the pool, picked it again every minute and crashed on the one-upload-row-per-account rule, so PC and Xbox (same pool) were never restocked again; Xbox sold out and Eldorado closed it. The logs filled up (20 MB per rotation).
+- Fixes:
+  - Offers are read every 5 minutes for every store (`listings.sync`, read-only; the audit only records reads that create/remove offers or fail). Expiry (`expireDate`) is kept in `listings.remote_expires_at` (migration a3d5f7b9c2e1) and the panel shows "Expired" or "Expires in N d/h" (under 3 days).
+  - An account the marketplace refuses (HTTP 400) is quarantined with the reason and the next account is tried (max 50 per pass), instead of going back to sale.
+  - Failed upload attempts no longer block a later upload of the same account: the unique rule is now one non-failed row per account (`uq_vault_uploads_item_live`, migration b4e6a8c0d2f3); I1 holds. An account that already has a live upload is quarantined, never sent twice.
+  - Restock treats a closed offer like a paused one: closed with an empty vault (sold out) is restocked and turned back on (auto-resume); closed with accounts left is left alone.
+- Tests: 4 new/updated restock tests; 371 pass.

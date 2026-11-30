@@ -233,6 +233,8 @@ class DeliveriesModule(DeclaredModule):
         ctx.periodic.append(
             PeriodicTask("offer-schedule", "listings.schedule", timedelta(seconds=60))
         )
+        # Read every store's offers from the marketplace (state, quantity, expiry).
+        ctx.periodic.append(PeriodicTask("offers-read", "listings.sync", timedelta(minutes=5)))
         # Resale: read the FunPay price of resale listings (alert above the limit).
         from app.resale import jobs as resale_jobs
 

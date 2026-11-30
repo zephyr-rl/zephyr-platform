@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -36,7 +37,12 @@ class SyncResult:
 
 
 async def sync_listings(
-    session: AsyncSession, platform: Platform, actor: audit.Actor, store_id: int
+    session: AsyncSession,
+    platform: Platform,
+    actor: audit.Actor,
+    store_id: int,
+    *,
+    quiet: bool = False,
 ) -> SyncResult:
     """Read the store's offers from each marketplace connection and update the listings.
     Only reads: nothing is changed on the marketplace."""
@@ -80,6 +86,7 @@ async def sync_listings(
                 "platform": offer.platform,
                 "removed_remotely": False,
                 "last_synced_at": now,
+                "remote_expires_at": _expires(offer.raw),
             }
             if listing is None:
                 session.add(
@@ -100,6 +107,8 @@ async def sync_listings(
             if remote_id not in seen and not listing.removed_remotely:
                 listing.removed_remotely = True
                 result.removed += 1
+    if quiet and not (result.created or result.removed or result.errors):
+        return result  # the periodic read: only changes worth a line are recorded
     audit.record(
         session,
         actor,
@@ -113,6 +122,19 @@ async def sync_listings(
         },
     )
     return result
+
+
+def _expires(raw: dict[str, Any]) -> datetime | None:
+    """When the marketplace takes the offer down unless it is renewed (Eldorado: expireDate,
+    UTC without an offset)."""
+    value = raw.get("expireDate") or raw.get("expiresAt")
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 SETTINGS = (

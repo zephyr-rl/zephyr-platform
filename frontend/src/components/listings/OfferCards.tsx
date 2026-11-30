@@ -21,14 +21,47 @@ export function money(amount: string, currency: string): string {
   }).format(Number(amount));
 }
 
+/** The marketplace takes an offer down when it expires; shown when it has, or soon will. */
+export function Expiry({ at }: { at: string | null }) {
+  if (!at) return null;
+  const ms = new Date(at).getTime() - Date.now();
+  const when = new Date(at).toLocaleString(undefined, {
+    hourCycle: "h23",
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  if (ms <= 0)
+    return (
+      <span title={`Expired ${when}: renew it on the marketplace`}>
+        <Badge tone="danger">Expired</Badge>
+      </span>
+    );
+  const days = Math.floor(ms / 86_400_000);
+  if (days >= 3) return null;
+  const left =
+    days >= 1 ? `${days} d` : `${Math.max(1, Math.floor(ms / 3_600_000))} h`;
+  return (
+    <span className="text-[12px] text-warning" title={`Expires ${when}`}>
+      Expires in {left}
+    </span>
+  );
+}
+
 export function StateBadge({ listing }: { listing: Listing }) {
   if (listing.removed_remotely) return <Badge tone="danger">Gone</Badge>;
-  if (listing.remote_state === "active")
-    return <Badge tone="success">Active</Badge>;
+  const state =
+    listing.remote_state === "active" ? (
+      <Badge tone="success">Active</Badge>
+    ) : (
+      <Badge tone="warning">
+        {listing.remote_state === "paused" ? "Paused" : "Closed"}
+      </Badge>
+    );
   return (
-    <Badge tone="warning">
-      {listing.remote_state === "paused" ? "Paused" : "Closed"}
-    </Badge>
+    <span className="inline-flex items-center gap-2">
+      {state}
+      <Expiry at={listing.remote_expires_at} />
+    </span>
   );
 }
 

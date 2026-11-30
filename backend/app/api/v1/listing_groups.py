@@ -31,6 +31,7 @@ class DeviceOut(BaseModel):
     listing_id: int | None
     title: str | None
     remote_state: str | None
+    remote_expires_at: datetime | None
     price: Decimal | None
     currency: str | None
     vault_count: int | None
@@ -127,6 +128,7 @@ async def _out(session: SessionDep, store_id: int, items: list[ListingGroup]) ->
                     listing_id=x.id if x else None,
                     title=x.title if x else None,
                     remote_state=x.remote_state if x else None,
+                    remote_expires_at=x.remote_expires_at if x else None,
                     price=x.price_amount if x else None,
                     currency=x.currency if x else None,
                     vault_count=x.vault_count if x else None,

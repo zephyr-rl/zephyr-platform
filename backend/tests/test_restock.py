@@ -228,14 +228,17 @@ async def test_account_already_in_the_vault_is_quarantined(
     assert await vault.states(session) == {"quarantined": 1, "delivered": 1, "available": 3}
 
 
-async def test_refused_upload_returns_the_account(session: AsyncSession, vault: Vault) -> None:
+async def test_refused_upload_sets_the_account_aside(session: AsyncSession, vault: Vault) -> None:
+    """Found in production: Eldorado answered 400 for one account (sold before); putting it back
+    made restock pick it again every minute. It is set aside and the next account is used."""
     await vault.setup(session)
     vault.market.fail_next("vault_add", ConnectorError("bad request", retryable=False, status=400))
     result = await vault.run()
-    assert result.uploaded == 0 and "Marketplace error" in result.summary
-    assert await vault.states(session) == {"available": 5}
-    [upload] = await vault.uploads(session)
-    assert upload.state is VaultUploadState.failed and upload.error == "bad request"
+    assert result.uploaded == 3 and result.quarantined == 1
+    assert vault.logins() == ["user2", "user3", "user4"]
+    assert await vault.states(session) == {"quarantined": 1, "delivered": 3, "available": 1}
+    failed = [u for u in await vault.uploads(session) if u.state is VaultUploadState.failed]
+    assert len(failed) == 1 and failed[0].error == "bad request"
 
 
 async def test_unknown_outcome_stored_is_confirmed_next_pass(
@@ -447,3 +450,40 @@ async def test_restock_api(auth_client, session: AsyncSession, vault: Vault) -> 
     await auth_client.patch(f"{base}/{vault.listing_id}", json={"restock_enabled": False})
     off = await auth_client.post(f"{base}/{vault.listing_id}/restock")
     assert off.status_code == 409
+
+
+async def test_a_failed_upload_is_tried_again_without_crashing(
+    session: AsyncSession, vault: Vault
+) -> None:
+    await vault.setup(session, accounts=3, target=1)
+    vault.market.fail_next(
+        "vault_add", ConnectorError("Eldorado: forbidden", retryable=False, status=403)
+    )
+    first = await vault.run()
+    assert first.uploaded == 0 and "Marketplace error" in first.summary
+    session.expire_all()
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None
+    listing.last_restock_at = None
+    await session.commit()
+    result = await vault.run()  # same account again: the failed row is reused
+    assert result.uploaded == 1 and vault.logins() == ["user1"]
+
+
+async def test_closed_offer_that_sold_out_is_restocked_and_turned_on(
+    session: AsyncSession, vault: Vault
+) -> None:
+    await vault.setup(session, remote_state="closed")
+    result = await vault.run()
+    assert result.uploaded == 3 and result.resumed
+    assert vault.market.offers[OFFER].state is OfferState.active
+
+
+async def test_closed_offer_with_accounts_is_left_alone(
+    session: AsyncSession, vault: Vault
+) -> None:
+    await vault.setup(session, remote_state="closed", target=5)
+    vault.market.vault[OFFER].append(VaultEntry(login="someone", password="x"))
+    result = await vault.run()
+    assert result.uploaded == 0 and not result.resumed
+    assert "Closed with accounts in the vault" in result.summary

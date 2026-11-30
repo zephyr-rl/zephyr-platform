@@ -58,6 +58,7 @@ class ListingOut(BaseModel):
     schedule_off: str | None  # "HH:MM", store time
     schedule_on: str | None
     schedule_note: str | None
+    remote_expires_at: datetime | None
     resale_offer_id: str | None
     resale_max_price: str | None
     resale_price: str | None  # last FunPay price seen (USD)
@@ -176,6 +177,7 @@ async def _out(session: SessionDep, listings: list[Listing]) -> list[ListingOut]
             schedule_off=f"{x.schedule_off:%H:%M}" if x.schedule_off else None,
             schedule_on=f"{x.schedule_on:%H:%M}" if x.schedule_on else None,
             schedule_note=x.schedule_note,
+            remote_expires_at=x.remote_expires_at,
             resale_offer_id=x.resale_offer_id,
             resale_max_price=str(x.resale_max_price) if x.resale_max_price is not None else None,
             resale_price=f"{x.resale_price:.2f}" if x.resale_price is not None else None,

@@ -314,6 +314,7 @@ export interface Listing {
   schedule_off: string | null;
   schedule_on: string | null;
   schedule_note: string | null;
+  remote_expires_at: string | null;
   resale_offer_id: string | null;
   resale_max_price: string | null;
   resale_price: string | null;
@@ -327,6 +328,7 @@ export interface CardDevice {
   listing_id: number | null;
   title: string | null;
   remote_state: string | null;
+  remote_expires_at: string | null;
   price: string | null;
   currency: string | null;
   vault_count: number | null;

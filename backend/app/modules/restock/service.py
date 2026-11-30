@@ -233,10 +233,13 @@ async def _run(
         await session.commit()
 
     needed = max(0, result.target - len(in_vault))
-    if needed and in_vault and listing.remote_state == OfferState.paused.value:
-        # Paused with accounts still in the vault: the owner paused it (an offer that sold out
-        # has an empty vault). Neither topped up nor resumed.
-        result.notes.append("Paused with accounts in the vault: left as it is.")
+    stopped = listing.remote_state in (OfferState.paused.value, OfferState.closed.value)
+    if needed and in_vault and stopped:
+        # Paused or closed with accounts still in the vault: the owner did it (an offer that
+        # sold out has an empty vault). Neither topped up nor turned back on.
+        result.notes.append(
+            f"{listing.remote_state.capitalize()} with accounts in the vault: left as it is."
+        )
         needed = 0
     if needed and result.shadow:
         await _shadow_uploads(session, platform, connector, listing, in_vault, needed, result)
@@ -245,7 +248,7 @@ async def _run(
 
     count = result.vault_before + result.uploaded
     result.vault_after = count
-    if result.uploaded and listing.auto_resume and listing.remote_state == OfferState.paused.value:
+    if result.uploaded and listing.auto_resume and stopped:
         await connector.set_offer_state(listing.remote_offer_id, OfferState.active)
         result.resumed = True
         if not result.shadow:
@@ -258,7 +261,7 @@ async def _run(
                 entity_id=listing.id,
                 store_id=listing.store_id,
                 after={"vault": count},
-                reason="Paused with an empty vault; restocked.",
+                reason=f"{listing.remote_state.capitalize()} with an empty vault; restocked.",
             )
     if result.uploaded and not result.shadow:
         events.publish(
@@ -422,6 +425,19 @@ async def _upload(
 
         # Step 1, committed before calling the marketplace: the account is held for this upload.
         item.state = ItemState.reserved
+        live = await session.scalar(
+            select(VaultUpload.id).where(
+                VaultUpload.item_id == item.id, VaultUpload.state != VaultUploadState.failed
+            )
+        )
+        if live is not None:
+            # Uploaded before or still pending: never sent twice. Set aside for a person.
+            item.state = ItemState.quarantined
+            item.note = "Already has a vault upload: check it before selling it."
+            session.add(_event(item, "quarantined", "available", "quarantined", listing))
+            await session.commit()
+            result.quarantined += 1
+            continue
         upload = VaultUpload(store_id=listing.store_id, listing_id=listing.id, item_id=item.id)
         session.add(upload)
         session.add(_event(item, "reserved", "available", "reserved", listing))
@@ -439,6 +455,34 @@ async def _upload(
                 raise
             upload.state = VaultUploadState.failed
             upload.resolved_at = utcnow()
+            if exc.status == 400:
+                # The marketplace refuses this account (often: sold or uploaded before). It is
+                # set aside so it does not block the pool, and the next account is tried.
+                item.state = ItemState.quarantined
+                item.note = f"Refused by the marketplace: {str(exc)[:200]}"
+                session.add(
+                    _event(
+                        item,
+                        "quarantined",
+                        "reserved",
+                        "quarantined",
+                        listing,
+                        error=str(exc)[:300],
+                    )
+                )
+                events.publish(
+                    session,
+                    "stock.quarantined",
+                    {"count": 1, "reason": "refused by the marketplace", "listing_id": listing.id},
+                    store_id=listing.store_id,
+                )
+                await session.commit()
+                result.quarantined += 1
+                skipped += 1
+                if skipped >= MAX_SKIPPED:
+                    result.notes.append("Too many accounts were refused; stopped.")
+                    return
+                continue
             item.state = ItemState.available
             session.add(
                 _event(item, "released", "reserved", "available", listing, error=str(exc)[:300])
