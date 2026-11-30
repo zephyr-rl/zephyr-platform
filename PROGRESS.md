@@ -581,3 +581,10 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
   - A refused account is set aside only once another account is accepted in the same pass; if two in a row are refused, nothing is set aside, the pass stops and one "System error" alert says the marketplace refuses every account.
   - The 57 accounts were put back on sale (scripts/cutover/unquarantine.py). 2 accounts quarantined by "an earlier upload could not be confirmed" were left for the owner to check.
   - Tests: 2 more; 373 pass.
+
+## 2026-11-30 — Top-up 74d39dd7 got no automatic message
+
+- What happened: the order (Credits PC, buyer FondGrip-YKFN) was read at 15:48 ART while Eldorado had not created its chat yet (`talkJsConversationId` empty). The order was saved without a chat, never filled in later (the upsert did not update it), and sending the instructions stopped at once with "The order has no chat conversation to send to" (treated as permanent). 30 of the last 52 Zephyr orders had no chat saved for the same reason (most were instant sales that need no message).
+- Sent by hand first (owner's request): the chat was read from Eldorado, saved on the order and the order retried; the instructions went out at 15:59 ART and the order waits for the owner to do the top-up.
+- Fix: every read of an order fills in its chat when Eldorado has it (never clears one); before sending, a missing chat is asked to Eldorado again, and if it still does not exist the step is retried later instead of stopping. The same applied to account deliveries and CONFIRM messages.
+- Test added; 374 pass.

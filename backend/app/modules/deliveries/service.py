@@ -196,16 +196,19 @@ async def _record_order(
                 Listing.connection_id == connection.id, Listing.remote_offer_id == remote.offer_id
             )
         )
-    values = {
+    values: dict[str, Any] = {
         "state": remote.state.value,
         "remote_state": remote.remote_state,
         "listing_id": listing.id if listing else None,
         "updated_at": utcnow(),
     }
+    stmt = insert(Order)
+    # Eldorado creates the order's chat a little after the payment: an order read before that
+    # has no chat yet, so a later read fills it in (and never clears one already saved).
+    values["conversation_id"] = func.coalesce(stmt.excluded.conversation_id, Order.conversation_id)
     row: Any = (
         await session.execute(
-            insert(Order)
-            .values(
+            stmt.values(
                 store_id=store.id,
                 connection_id=connection.id,
                 remote_id=remote.remote_id,
@@ -214,11 +217,10 @@ async def _record_order(
                 total_amount=remote.total.amount,
                 currency=remote.total.currency[:3],
                 buyer_name=remote.buyer_name,
-                conversation_id=remote.conversation_id,
                 offer_title=remote.offer_title,
                 category=remote.category,
                 remote_created_at=remote.created_at,
-                **values,
+                **{**values, "conversation_id": remote.conversation_id},
             )
             .on_conflict_do_update(index_elements=["connection_id", "remote_id"], set_=values)
             .returning(Order.id, literal_column("(xmax = 0)").label("inserted"))
@@ -766,12 +768,25 @@ async def _resale(ctx: Context) -> bool:
     return True
 
 
+async def _conversation(ctx: Context) -> str:
+    """The order's chat. Eldorado creates it a little after the payment, so if it was not there
+    when the order was read, ask again; if it is still missing, try later (not a failure)."""
+    if ctx.order.conversation_id:
+        return ctx.order.conversation_id
+    live = await (await ctx.remote()).get_order(ctx.order.remote_id)
+    if not live.conversation_id:
+        raise ConnectorError(
+            "The order's chat does not exist yet on the marketplace.", retryable=True
+        )
+    ctx.order.conversation_id = live.conversation_id
+    return live.conversation_id
+
+
 async def _send(ctx: Context, text: str, *, kind: str) -> None:
-    if not ctx.order.conversation_id:
-        raise ConnectorError("The order has no chat conversation to send to.", retryable=False)
+    conversation = await _conversation(ctx)
     if not text.strip():
         raise ConnectorError(f"The {kind} message is empty.", retryable=False)
-    await (await ctx.remote()).chat_send(ctx.order.conversation_id, text)
+    await (await ctx.remote()).chat_send(conversation, text)
 
 
 async def _credentials_already_sent(ctx: Context, logins: list[str]) -> bool:

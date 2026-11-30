@@ -673,3 +673,29 @@ def test_foreign_keywords_have_no_typo_tolerance() -> None:
     assert foreign_language("je confirme?") is None
     assert classify("Congirm", ["en", "es"]) is Reply.unknown
     assert classify("conferma", ["en", "es"]) is Reply.unknown
+
+
+async def test_order_read_before_its_chat_exists_still_gets_its_message(
+    session: AsyncSession, shop: Shop
+) -> None:
+    """Found in production (top-up 74d39dd7): Eldorado creates the chat a little after the
+    payment; the order was read without it and the message stopped with "no chat"."""
+    await shop.setup(session, mode=DeliveryMode.text, confirmation=False, template="Hello!")
+    order = make_order("A1", state=OrderState.paid)
+    shop.market.add_order(order.model_copy(update={"conversation_id": None}))
+    await shop.poll()
+    await shop.run_jobs()
+    f = await shop.fulfilment(session)
+    assert f.state is not FulfilmentState.needs_attention  # waiting, not stopped
+    assert shop.seller_messages() == []
+    # The chat appears; the next attempt finds it and sends.
+    shop.market.orders["A1"] = order
+    from sqlalchemy import update
+
+    from app.core.jobs import Job
+
+    await session.execute(update(Job).values(run_at=func.now()))  # the retry is due
+    await session.commit()
+    await shop.run_jobs()
+    assert shop.seller_messages() == ["Hello!"]
+    assert (await shop.fulfilment(session)).state is FulfilmentState.done
