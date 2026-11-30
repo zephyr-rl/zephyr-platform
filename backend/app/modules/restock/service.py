@@ -248,6 +248,7 @@ async def _run(
 
     count = result.vault_before + result.uploaded
     result.vault_after = count
+    was = listing.remote_state.capitalize()
     if result.uploaded and listing.auto_resume and stopped:
         await connector.set_offer_state(listing.remote_offer_id, OfferState.active)
         result.resumed = True
@@ -261,7 +262,7 @@ async def _run(
                 entity_id=listing.id,
                 store_id=listing.store_id,
                 after={"vault": count},
-                reason=f"{listing.remote_state.capitalize()} with an empty vault; restocked.",
+                reason=f"{was} with an empty vault; restocked.",
             )
     if result.uploaded and not result.shadow:
         events.publish(
