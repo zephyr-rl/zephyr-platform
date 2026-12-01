@@ -588,3 +588,5 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - Sent by hand first (owner's request): the chat was read from Eldorado, saved on the order and the order retried; the instructions went out at 15:59 ART and the order waits for the owner to do the top-up.
 - Fix: every read of an order fills in its chat when Eldorado has it (never clears one); before sending, a missing chat is asked to Eldorado again, and if it still does not exist the step is retried later instead of stopping. The same applied to account deliveries and CONFIRM messages.
 - Test added; 374 pass.
+
+- 2026-12-01: added CLAUDE.md (project rules, layout, commands, deploy, store status, incident lessons).
