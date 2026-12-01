@@ -20,7 +20,7 @@ READS: dict[str, tuple[str, dict[str, Any]]] = {
     "seller_orders": ("api/orders/me/seller/orders", {"pageSize": 50}),
     "orders_state_count": ("api/orders/me/statesCount", {}),
     "account_offers": ("api/flexibleOffers/me/search", {"pageSize": 50, "pageIndex": 1}),
-    "item_offers": ("api/v1/item-management/me/offers/me/search", {"pageSize": 50, "pageIndex": 1}),
+    "item_offers": ("api/v1/item-management/me/offers", {"pageSize": 50, "pageIndex": 1}),
     "predefined_offers": ("api/predefinedOffers/me", {}),
 }
 

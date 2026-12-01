@@ -35,6 +35,7 @@ class EldoradoServer:
         self.scripted: dict[tuple[str, str], list[httpx.Response]] = defaultdict(list)
         self.orders = fixture("seller_orders")["results"]
         self.vault = fixture("secret_details")
+        self.items_endpoint_retired = False  # True: the new item path answers 404
         self.tokens_issued = 0
         self.order_page_size = 2  # small pages, so tests follow the cursor like the real API
 
@@ -107,7 +108,12 @@ class EldoradoServer:
             )
         if path == "/api/flexibleOffers/me/search":
             return httpx.Response(200, json=fixture("account_offers"))
+        if path == "/api/v1/item-management/me/offers" and method == "GET":
+            if self.items_endpoint_retired:
+                return httpx.Response(404)
+            return httpx.Response(200, json=fixture("item_offers"))
         if path == "/api/v1/item-management/me/offers/me/search":
+            # Retired by Eldorado on 2026-12-01; served here only for the fallback test.
             return httpx.Response(200, json=fixture("item_offers"))
         if path == "/api/predefinedOffers/me":
             return httpx.Response(200, json=fixture("predefined_offers"))

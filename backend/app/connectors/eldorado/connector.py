@@ -44,6 +44,10 @@ ORDER_PAGES = 10  # up to 500 recent orders per state
 DELIVERED_OR_LATER = {OrderState.delivered, OrderState.completed}
 
 
+ITEM_OFFERS_PATH = "api/v1/item-management/me/offers"
+ITEM_OFFERS_OLD_PATH = "api/v1/item-management/me/offers/me/search"
+
+
 class EldoradoConnector:
     key = INFO.key
     capabilities = INFO.capabilities
@@ -200,9 +204,19 @@ class EldoradoConnector:
                 break
         return offers
 
+    async def _item_offers(self) -> list[RemoteOffer]:
+        # Eldorado retired ".../me/offers/me/search" (HTTP 404 since 2026-12-01); the old path
+        # is kept only as a fallback in case the change is rolled back.
+        try:
+            return await self._paged(ITEM_OFFERS_PATH, OfferKind.item)
+        except ConnectorError as exc:
+            if exc.status != 404:
+                raise
+            return await self._paged(ITEM_OFFERS_OLD_PATH, OfferKind.item)
+
     async def list_offers(self) -> list[RemoteOffer]:
         offers = await self._paged("api/flexibleOffers/me/search", OfferKind.account)
-        offers += await self._paged("api/v1/item-management/me/offers/me/search", OfferKind.item)
+        offers += await self._item_offers()
         try:
             topups = await self._http.request("GET", "api/predefinedOffers/me")
             offers += [

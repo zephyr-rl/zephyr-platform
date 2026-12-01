@@ -590,3 +590,4 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - Test added; 374 pass.
 
 - 2026-12-01: added CLAUDE.md (project rules, layout, commands, deploy, store status, incident lessons).
+- 2026-12-01: Eldorado retired GET api/v1/item-management/me/offers/me/search (HTTP 404 from ~10:02 ART). The offer schedule could not read live states, so the Credits top-ups were not turned on at 10:00. Item offers are now read from api/v1/item-management/me/offers (old path kept as a 404 fallback). A failed state read in the schedule now raises one system.error alert per failure streak. Tests: 376 pass.

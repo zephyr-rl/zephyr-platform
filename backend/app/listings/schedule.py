@@ -36,6 +36,8 @@ ACTOR = audit.Actor.system("offer-schedule")
 
 Wanted = Literal["off", "on"]
 
+READ_FAILED = "Could not read the offer state"
+
 
 class ScheduleError(Exception):
     pass
@@ -143,9 +145,27 @@ async def _refresh_states(
         try:
             live = {o.remote_id: o.state.value for o in await connector.list_offers()}
         except ConnectorError as exc:
+            # Alert once per failure streak (it is retried every minute), not every minute.
+            first_failure = not any(
+                (listing.schedule_note or "").startswith(READ_FAILED) for listing in group
+            )
             for listing in group:
-                listing.schedule_note = f"Could not read the offer state: {exc}"
+                listing.schedule_note = f"{READ_FAILED}: {exc}"
             log.warning("schedule: reading offers failed: %s", exc)
+            if first_failure:
+                titles = ", ".join(f'"{listing.title[:60]}"' for listing in group)
+                events.publish(
+                    session,
+                    "system.error",
+                    {
+                        "message": (
+                            f"Offer schedule: could not read the offer state from the "
+                            f"marketplace, so {titles} was not changed. Retrying every "
+                            f"minute. Error: {exc}"
+                        )
+                    },
+                    store_id=group[0].store_id,
+                )
             return False
         finally:
             await connector.aclose()

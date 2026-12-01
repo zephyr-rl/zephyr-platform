@@ -392,3 +392,16 @@ def test_recorder_redacts_secrets_consistently() -> None:
     assert "alice" not in str(out) and "p1" not in str(out) and "u1" not in str(out)
     assert out["results"][0]["buyerUsername"] == out["results"][1]["buyerUsername"]
     assert out["results"][0]["totalPrice"] == {"amount": 1}
+
+
+async def test_item_offers_fall_back_to_the_old_search_path(eldorado, server) -> None:
+    """Eldorado retired .../me/offers/me/search on 2026-12-01; the new path is read first and
+    the old one only if the new one answers 404."""
+    offers = {o.remote_id for o in await eldorado.list_offers()}
+    assert "item-offer-1" in offers
+    assert server.calls("GET", "/api/v1/item-management/me/offers")
+    assert not server.calls("GET", "/api/v1/item-management/me/offers/me/search")
+    server.items_endpoint_retired = True
+    offers = {o.remote_id for o in await eldorado.list_offers()}
+    assert "item-offer-1" in offers
+    assert server.calls("GET", "/api/v1/item-management/me/offers/me/search")

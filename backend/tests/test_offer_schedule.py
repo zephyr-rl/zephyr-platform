@@ -146,3 +146,31 @@ async def test_reads_the_live_state_before_acting(
     vault.market.offers[OFFER] = o.model_copy(update={"state": OfferState.paused})
     assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 1
     assert vault.market.offers[OFFER].state is OfferState.active
+
+
+async def test_a_failed_state_read_alerts_once_and_retries(
+    session: AsyncSession, platform: Platform, vault: Vault
+) -> None:
+    """2026-12-01: Eldorado's offer search answered 404 and the 10:00 turn-on never happened
+    without anyone knowing. Now one alert is raised and the next minute tries again."""
+    from sqlalchemy import select
+
+    from app.connectors.base import ConnectorError
+    from app.core.events import OutboxEvent
+
+    listing = await _setup(session, vault)
+    schedule.set_schedule(session, ACTOR, listing, time(1), time(10))
+    await session.commit()
+    await schedule.run_store(platform, vault.store_id, at("23:00"))
+    await schedule.run_store(platform, vault.store_id, at("01:00"))  # paused
+    for _ in range(2):
+        vault.market.fail_next("list_offers", ConnectorError("HTTP 404", status=404))
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 0
+    assert await schedule.run_store(platform, vault.store_id, at("10:01")) == 0
+    alerts = list(
+        await session.scalars(select(OutboxEvent).where(OutboxEvent.type == "system.error"))
+    )
+    assert len(alerts) == 1 and "could not read the offer state" in alerts[0].payload["message"]
+    assert vault.market.offers[OFFER].state is OfferState.paused
+    assert await schedule.run_store(platform, vault.store_id, at("10:02")) == 1  # read works again
+    assert vault.market.offers[OFFER].state is OfferState.active
