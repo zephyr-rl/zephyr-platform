@@ -195,7 +195,7 @@ function ScheduleDialog({
       {canHold && (
         <TextField
           label="Don't turn on while these sellers are selling"
-          hint="Eldorado seller names, separated by commas. If one of them is selling Rocket Pass on this offer's platform at the turn-on time, the offer stays paused and you get an alert to confirm; it turns on by itself when they stop."
+          hint="Eldorado seller names, separated by commas. If one of them is selling Rocket Pass on this offer's platform at the turn-on time, the offer stays paused until you press “Turn on anyway”. You get an alert then, and another when they stop selling."
           placeholder="ehks"
           value={hold}
           onChange={(e) => setHold(e.target.value)}

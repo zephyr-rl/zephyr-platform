@@ -237,14 +237,43 @@ async def test_not_turned_on_while_the_named_seller_sells_on_that_platform(
     assert fake_market["_reads"].count("PC") == 1  # type: ignore[attr-defined]
     assert await schedule.run_store(platform, vault.store_id, at("10:05")) == 0
     assert len(await _alerts(session)) == 1
-    # ehks stops selling: turned on by itself, with a note.
+    # ehks stops selling: still paused, one message asking for confirmation.
     fake_market["PC"] = ["Wlanthy"]
-    assert await schedule.run_store(platform, vault.store_id, at("10:10")) == 1
+    assert await schedule.run_store(platform, vault.store_id, at("10:10")) == 0
+    assert vault.market.offers[OFFER].state is OfferState.paused
+    alerts = await _alerts(session)
+    assert len(alerts) == 2 and "stopped selling" in alerts[-1] and "Turn on anyway" in alerts[-1]
+    assert await schedule.run_store(platform, vault.store_id, at("10:15")) == 0
+    assert len(await _alerts(session)) == 2  # asked once
+    # Back for a while and gone again: asked again.
+    fake_market["PC"] = ["ehks"]
+    await schedule.run_store(platform, vault.store_id, at("10:20"))
+    fake_market["PC"] = []
+    await schedule.run_store(platform, vault.store_id, at("10:25"))
+    assert len(await _alerts(session)) == 3
+    assert vault.market.offers[OFFER].state is OfferState.paused
+    # The owner confirms: turned on, hold state cleared.
+    session.expire_all()
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None
+    schedule.turn_on_anyway(session, ACTOR, listing)
+    await session.commit()
+    assert await schedule.run_store(platform, vault.store_id, at("10:26")) == 1
     assert vault.market.offers[OFFER].state is OfferState.active
-    assert "stopped selling" in (await _alerts(session))[-1]
     session.expire_all()
     listing = await session.get(Listing, vault.listing_id)
     assert listing is not None and listing.schedule_held_since is None
+    assert not listing.schedule_hold_clear
+
+
+async def test_not_selling_at_turn_on_time_turns_on_as_usual(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    await _held_setup(session, vault)
+    fake_market["PC"] = ["Wlanthy"]
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 1
+    assert vault.market.offers[OFFER].state is OfferState.active
+    assert await _alerts(session) == []
 
 
 async def test_selling_on_another_platform_does_not_hold(

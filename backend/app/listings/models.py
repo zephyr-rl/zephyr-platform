@@ -134,6 +134,8 @@ class Listing(TimestampMixin, Base):
     schedule_held_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     schedule_hold_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     schedule_hold_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Held, and the last market check found none of the sellers selling (alerted once).
+    schedule_hold_clear: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Part of a cross-platform card: its vault settings come from the card.
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("listing_groups.id", ondelete="SET NULL"), index=True

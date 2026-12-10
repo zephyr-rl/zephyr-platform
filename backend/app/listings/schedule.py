@@ -72,6 +72,7 @@ def set_hold_sellers(
     if not names:
         listing.schedule_held_since = None
         listing.schedule_hold_override = False
+        listing.schedule_hold_clear = False
     if before != listing.schedule_hold_sellers:
         audit.record(
             session,
@@ -250,8 +251,10 @@ async def _refresh_states(
 
 
 async def _held(session: AsyncSession, store: Store, listing: Listing, now: datetime) -> bool:
-    """True when the turn-on must wait: a named seller is selling on the same platform (or the
-    market could not be read). One alert per hold; the owner can confirm "Turn on anyway"."""
+    """True when the turn-on must wait. At the turn-on time: held when a named seller is selling
+    on the same platform (or the market cannot be read), with one alert. Once held, it stays
+    paused until the owner confirms "Turn on anyway"; when the sellers stop, a second alert asks
+    for that confirmation (they may be back a few minutes later)."""
     sellers = hold_sellers(listing)
     if (
         not sellers
@@ -261,48 +264,57 @@ async def _held(session: AsyncSession, store: Store, listing: Listing, now: date
         return False
     local = now.astimezone(ZoneInfo(store.timezone))
     where = market.platform_for(listing.platform)
+    names = ", ".join(sellers)
+    plural = len(sellers) != 1
     listing.schedule_hold_checked_at = now
+    seen: list[str] = []
     if where is None:
-        seen: list[str] = []
         reason = "the offer's platform is not clear, so the market could not be checked"
+        clear = False
     else:
         try:
             offers = market.selling(await market_reader(where), sellers)
         except market.MarketError as exc:
             log.warning("schedule: market read failed: %s", exc)
-            offers, reason = [], f"the Eldorado market could not be read ({exc})"
-            seen = []
+            reason, clear = f"the Eldorado market could not be read ({exc})", False
         else:
             seen = list(dict.fromkeys(o.seller for o in offers))
-            reason = f"{', '.join(seen)} {'is' if len(seen) == 1 else 'are'} selling on {where}"
-            if not seen:
-                if listing.schedule_held_since is not None:
-                    _publish_hold(
-                        session,
-                        listing,
-                        where,
-                        ", ".join(sellers),
-                        f"{', '.join(sellers)} stopped selling on {where}: "
-                        f"“{listing.title[:80]}” is being turned on now.",
-                    )
-                listing.schedule_held_since = None
-                return False
-    first = listing.schedule_held_since is None
+            clear = not seen
+            reason = (
+                f"{names} {'are' if plural else 'is'} not selling on {where} now"
+                if clear
+                else f"{', '.join(seen)} {'is' if len(seen) == 1 else 'are'} selling on {where}"
+            )
+    held_before = listing.schedule_held_since is not None
+    if clear and not held_before:
+        return False  # nobody to wait for at the turn-on time: turn on as scheduled
     listing.schedule_held_since = listing.schedule_held_since or now
     listing.schedule_note = (
-        f"{local:%d/%m %H:%M}: not turned on: {reason}. Waiting for your confirmation; "
-        f"checked again every {int(HOLD_RECHECK.total_seconds() // 60)} minutes."
+        f"{local:%d/%m %H:%M}: not turned on: {reason}. Waiting for your confirmation "
+        "(“Turn on anyway”); the market is checked again every "
+        f"{int(HOLD_RECHECK.total_seconds() // 60)} minutes."
     )
-    if first:
+    if not held_before:
         _publish_hold(
             session,
             listing,
             where or listing.platform or "?",
-            ", ".join(seen) or ", ".join(sellers),
+            ", ".join(seen) or names,
             f"“{listing.title[:80]}” was not turned on at {local:%H:%M}: {reason}. "
-            "Open Listings and press “Turn on anyway” to turn it on, or it turns on by itself "
-            f"when {', '.join(sellers)} stop{'s' if len(sellers) == 1 else ''} selling.",
+            "It stays paused until you open Listings and press “Turn on anyway”. "
+            f"You get another message if {names} stop{'' if plural else 's'} selling.",
         )
+    elif clear and not listing.schedule_hold_clear:
+        _publish_hold(
+            session,
+            listing,
+            where or "?",
+            names,
+            f"{names} stopped selling on {where} ({local:%H:%M}). "
+            f"“{listing.title[:80]}” is still paused: open Listings and press "
+            "“Turn on anyway” if you want it on.",
+        )
+    listing.schedule_hold_clear = clear
     return True
 
 
@@ -337,6 +349,7 @@ async def _apply(
     if listing.remote_state in (OfferState.closed.value, target.value):
         listing.schedule_held_since = None
         listing.schedule_hold_override = False
+        listing.schedule_hold_clear = False
     if listing.remote_state == OfferState.closed.value:
         listing.schedule_applied = want
         listing.schedule_last_at = now
@@ -377,6 +390,7 @@ async def _apply(
     listing.schedule_last_at = now
     listing.schedule_held_since = None
     listing.schedule_hold_override = False
+    listing.schedule_hold_clear = False
     listing.schedule_note = (
         f"{local:%d/%m %H:%M}: {'would be ' + verb.lower() if shadow else verb.lower()} "
         "by the schedule."

@@ -139,7 +139,7 @@ EVENTS: dict[str, EventInfo] = {
             "offer.schedule_held",
             "Scheduled turn-on held",
             "The schedule did not turn an offer on because a seller you named is selling the "
-            "same product (and when it turns on after that).",
+            "same product, and again when they stop selling (it stays paused until you confirm).",
             {
                 **_STORE,
                 "listing": ("Listing", "Credits"),
@@ -147,9 +147,8 @@ EVENTS: dict[str, EventInfo] = {
                 "sellers": ("Sellers seen", "ehks"),
                 "message": (
                     "What happened",
-                    "ehks is selling Rocket Pass on PC, so “Credits” was not turned on at 10:00. "
-                    "Open Listings and press “Turn on anyway”, or it turns on by itself when "
-                    "ehks stops selling.",
+                    "ehks is selling on PC, so “Credits” was not turned on at 12:00. It stays "
+                    "paused until you press “Turn on anyway” in Listings.",
                 ),
             },
             group="Stock",
