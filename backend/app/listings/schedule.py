@@ -14,14 +14,17 @@ In shadow mode the change is only recorded (the connector is the shadow one).
 from __future__ import annotations
 
 import logging
-from datetime import datetime, time
+from collections.abc import Awaitable, Callable
+from datetime import datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors.base import ConnectorError, OfferState
+from app.connectors.eldorado import market
 from app.connectors.runtime import open_connector
 from app.core import audit, events
 from app.core.db import utcnow
@@ -37,6 +40,66 @@ ACTOR = audit.Actor.system("offer-schedule")
 Wanted = Literal["off", "on"]
 
 READ_FAILED = "Could not read the offer state"
+HOLD_RECHECK = timedelta(minutes=5)  # while held, the market is read again this often
+
+MarketReader = Callable[[str], Awaitable[list[market.MarketOffer]]]
+
+
+async def _read_market(platform_name: str) -> list[market.MarketOffer]:
+    async with httpx.AsyncClient(timeout=15) as http:
+        return await market.read(http, platform_name)
+
+
+# Looked up on every use, so tests can swap in a fake market.
+market_reader: MarketReader = _read_market
+
+
+def hold_sellers(listing: Listing) -> list[str]:
+    return [s.strip() for s in (listing.schedule_hold_sellers or "").split(",") if s.strip()]
+
+
+def set_hold_sellers(
+    session: AsyncSession, actor: audit.Actor, listing: Listing, sellers: list[str]
+) -> None:
+    """Sellers whose active offer stops the scheduled turn-on (empty: never held)."""
+    names = list(dict.fromkeys(s.strip() for s in sellers if s.strip()))
+    if names and (listing.kind != "topup" or market.platform_for(listing.platform) is None):
+        raise ScheduleError(
+            "Holding for other sellers works only for Rocket Pass top-up offers of one platform."
+        )
+    before = listing.schedule_hold_sellers
+    listing.schedule_hold_sellers = ", ".join(names) or None
+    if not names:
+        listing.schedule_held_since = None
+        listing.schedule_hold_override = False
+    if before != listing.schedule_hold_sellers:
+        audit.record(
+            session,
+            actor,
+            "listing.schedule_hold_set",
+            entity_type="listing",
+            entity_id=listing.id,
+            store_id=listing.store_id,
+            before={"hold_sellers": before},
+            after={"hold_sellers": listing.schedule_hold_sellers},
+        )
+
+
+def turn_on_anyway(session: AsyncSession, actor: audit.Actor, listing: Listing) -> None:
+    """The owner confirms turning on a held offer: the next schedule run turns it on."""
+    if listing.schedule_held_since is None:
+        raise ScheduleError("This offer is not waiting for confirmation.")
+    listing.schedule_hold_override = True
+    listing.schedule_hold_checked_at = None
+    audit.record(
+        session,
+        actor,
+        "listing.schedule_hold_confirmed",
+        entity_type="listing",
+        entity_id=listing.id,
+        store_id=listing.store_id,
+        reason=listing.schedule_note,
+    )
 
 
 class ScheduleError(Exception):
@@ -117,6 +180,14 @@ async def run_store(platform: Platform, store_id: int, now: datetime | None = No
                 listing.schedule_last_at = now
                 await session.commit()
                 continue
+            if (
+                want == "on"
+                and listing.schedule_held_since is not None
+                and not listing.schedule_hold_override
+                and listing.schedule_hold_checked_at is not None
+                and now - listing.schedule_hold_checked_at < HOLD_RECHECK
+            ):
+                continue  # held: the market is read again a few minutes later
             due.append((listing, want))
         if not due:
             return 0
@@ -125,6 +196,9 @@ async def run_store(platform: Platform, store_id: int, now: datetime | None = No
             await session.commit()
             return 0  # tried again next minute
         for listing, want in due:
+            if want == "on" and await _held(session, store, listing, now):
+                await session.commit()
+                continue
             if await _apply(session, platform, store, listing, want, now):
                 changed += 1
             await session.commit()
@@ -175,6 +249,80 @@ async def _refresh_states(
     return True
 
 
+async def _held(session: AsyncSession, store: Store, listing: Listing, now: datetime) -> bool:
+    """True when the turn-on must wait: a named seller is selling on the same platform (or the
+    market could not be read). One alert per hold; the owner can confirm "Turn on anyway"."""
+    sellers = hold_sellers(listing)
+    if (
+        not sellers
+        or listing.schedule_hold_override
+        or listing.remote_state == OfferState.active.value
+    ):
+        return False
+    local = now.astimezone(ZoneInfo(store.timezone))
+    where = market.platform_for(listing.platform)
+    listing.schedule_hold_checked_at = now
+    if where is None:
+        seen: list[str] = []
+        reason = "the offer's platform is not clear, so the market could not be checked"
+    else:
+        try:
+            offers = market.selling(await market_reader(where), sellers)
+        except market.MarketError as exc:
+            log.warning("schedule: market read failed: %s", exc)
+            offers, reason = [], f"the Eldorado market could not be read ({exc})"
+            seen = []
+        else:
+            seen = list(dict.fromkeys(o.seller for o in offers))
+            reason = f"{', '.join(seen)} {'is' if len(seen) == 1 else 'are'} selling on {where}"
+            if not seen:
+                if listing.schedule_held_since is not None:
+                    _publish_hold(
+                        session,
+                        listing,
+                        where,
+                        ", ".join(sellers),
+                        f"{', '.join(sellers)} stopped selling on {where}: "
+                        f"“{listing.title[:80]}” is being turned on now.",
+                    )
+                listing.schedule_held_since = None
+                return False
+    first = listing.schedule_held_since is None
+    listing.schedule_held_since = listing.schedule_held_since or now
+    listing.schedule_note = (
+        f"{local:%d/%m %H:%M}: not turned on: {reason}. Waiting for your confirmation; "
+        f"checked again every {int(HOLD_RECHECK.total_seconds() // 60)} minutes."
+    )
+    if first:
+        _publish_hold(
+            session,
+            listing,
+            where or listing.platform or "?",
+            ", ".join(seen) or ", ".join(sellers),
+            f"“{listing.title[:80]}” was not turned on at {local:%H:%M}: {reason}. "
+            "Open Listings and press “Turn on anyway” to turn it on, or it turns on by itself "
+            f"when {', '.join(sellers)} stop{'s' if len(sellers) == 1 else ''} selling.",
+        )
+    return True
+
+
+def _publish_hold(
+    session: AsyncSession, listing: Listing, where: str, sellers: str, message: str
+) -> None:
+    events.publish(
+        session,
+        "offer.schedule_held",
+        {
+            "listing_id": listing.id,
+            "listing": listing.title,
+            "platform": where,
+            "sellers": sellers,
+            "message": message,
+        },
+        store_id=listing.store_id,
+    )
+
+
 async def _apply(
     session: AsyncSession,
     platform: Platform,
@@ -186,6 +334,9 @@ async def _apply(
     target = OfferState.paused if want == "off" else OfferState.active
     verb = "Paused" if want == "off" else "Turned on"
     local = now.astimezone(ZoneInfo(store.timezone))
+    if listing.remote_state in (OfferState.closed.value, target.value):
+        listing.schedule_held_since = None
+        listing.schedule_hold_override = False
     if listing.remote_state == OfferState.closed.value:
         listing.schedule_applied = want
         listing.schedule_last_at = now
@@ -224,6 +375,8 @@ async def _apply(
     shadow = store.shadow_mode
     listing.schedule_applied = want
     listing.schedule_last_at = now
+    listing.schedule_held_since = None
+    listing.schedule_hold_override = False
     listing.schedule_note = (
         f"{local:%d/%m %H:%M}: {'would be ' + verb.lower() if shadow else verb.lower()} "
         "by the schedule."

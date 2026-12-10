@@ -40,6 +40,7 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "offer.restocked",
         "offer.paused",
         "offer.price_changed",
+        "offer.schedule_held",
         "chat.message_received",
         "review.received",
         "report.daily_ready",

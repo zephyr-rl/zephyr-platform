@@ -314,6 +314,8 @@ export interface Listing {
   schedule_off: string | null;
   schedule_on: string | null;
   schedule_note: string | null;
+  schedule_hold_sellers: string[];
+  schedule_held: boolean;
   remote_expires_at: string | null;
   resale_offer_id: string | null;
   resale_max_price: string | null;

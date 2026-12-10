@@ -174,3 +174,157 @@ async def test_a_failed_state_read_alerts_once_and_retries(
     assert vault.market.offers[OFFER].state is OfferState.paused
     assert await schedule.run_store(platform, vault.store_id, at("10:02")) == 1  # read works again
     assert vault.market.offers[OFFER].state is OfferState.active
+
+
+# ---- hold while a named seller is selling ------------------------------------------------
+
+
+@pytest.fixture
+def fake_market(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """Sellers active per platform; the schedule reads this instead of Eldorado."""
+    from app.connectors.eldorado import market
+
+    sellers: dict[str, list[str]] = {"PC": [], "PlayStation": []}
+    reads: list[str] = []
+
+    async def read(where: str) -> list[market.MarketOffer]:
+        reads.append(where)
+        return [
+            market.MarketOffer(seller=s, offer_id=f"{s}-{where}", price=None, featured=i == 0)
+            for i, s in enumerate(sellers[where])
+        ]
+
+    monkeypatch.setattr(schedule, "market_reader", read)
+    sellers["_reads"] = reads  # type: ignore[assignment]
+    return sellers
+
+
+async def _held_setup(session: AsyncSession, vault: Vault) -> Listing:
+    listing = await _setup(session, vault)
+    listing.kind, listing.platform = "topup", "PC"
+    schedule.set_schedule(session, ACTOR, listing, time(1), time(10))
+    schedule.set_hold_sellers(session, ACTOR, listing, ["ehks"])
+    await session.commit()
+    await schedule.run_store(vault.platform, vault.store_id, at("23:00"))
+    await schedule.run_store(vault.platform, vault.store_id, at("01:00"))  # paused
+    return listing
+
+
+async def _alerts(session: AsyncSession) -> list[str]:
+    from sqlalchemy import select
+
+    from app.core.events import OutboxEvent
+
+    rows = await session.scalars(
+        select(OutboxEvent)
+        .where(OutboxEvent.type == "offer.schedule_held")
+        .order_by(OutboxEvent.id)
+    )
+    return [r.payload["message"] for r in rows]
+
+
+async def test_not_turned_on_while_the_named_seller_sells_on_that_platform(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    await _held_setup(session, vault)
+    fake_market["PC"] = ["Wlanthy", "EHKS"]  # names compared without case
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 0
+    assert vault.market.offers[OFFER].state is OfferState.paused
+    alerts = await _alerts(session)
+    assert len(alerts) == 1 and "EHKS is selling on PC" in alerts[0]
+    # Checked again only every 5 minutes, and no second alert.
+    assert await schedule.run_store(platform, vault.store_id, at("10:03")) == 0
+    assert fake_market["_reads"].count("PC") == 1  # type: ignore[attr-defined]
+    assert await schedule.run_store(platform, vault.store_id, at("10:05")) == 0
+    assert len(await _alerts(session)) == 1
+    # ehks stops selling: turned on by itself, with a note.
+    fake_market["PC"] = ["Wlanthy"]
+    assert await schedule.run_store(platform, vault.store_id, at("10:10")) == 1
+    assert vault.market.offers[OFFER].state is OfferState.active
+    assert "stopped selling" in (await _alerts(session))[-1]
+    session.expire_all()
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None and listing.schedule_held_since is None
+
+
+async def test_selling_on_another_platform_does_not_hold(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    await _held_setup(session, vault)
+    fake_market["PlayStation"] = ["ehks"]
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 1
+    assert vault.market.offers[OFFER].state is OfferState.active
+    assert await _alerts(session) == []
+
+
+async def test_turn_on_anyway(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    await _held_setup(session, vault)
+    fake_market["PC"] = ["ehks"]
+    await schedule.run_store(platform, vault.store_id, at("10:00"))
+    session.expire_all()
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None and listing.schedule_held_since is not None
+    schedule.turn_on_anyway(session, ACTOR, listing)
+    await session.commit()
+    assert await schedule.run_store(platform, vault.store_id, at("10:01")) == 1
+    assert vault.market.offers[OFFER].state is OfferState.active
+    # Next day: held again (the confirmation is for that one time only).
+    await schedule.run_store(platform, vault.store_id, at("01:00"))
+    vault.market.offers[OFFER] = vault.market.offers[OFFER].model_copy(
+        update={"state": OfferState.paused}
+    )
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 0
+    assert vault.market.offers[OFFER].state is OfferState.paused
+
+
+async def test_market_unreadable_holds_and_asks(
+    session: AsyncSession, platform: Platform, vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.connectors.eldorado import market
+
+    async def broken(where: str) -> list[market.MarketOffer]:
+        raise market.MarketError("HTTP 503")
+
+    monkeypatch.setattr(schedule, "market_reader", broken)
+    await _held_setup(session, vault)
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 0
+    alerts = await _alerts(session)
+    assert len(alerts) == 1 and "could not be read" in alerts[0]
+
+
+async def test_already_on_by_hand_is_not_held(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    await _held_setup(session, vault)
+    fake_market["PC"] = ["ehks"]
+    vault.market.offers[OFFER] = vault.market.offers[OFFER].model_copy(
+        update={"state": OfferState.active}
+    )
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 0
+    assert await _alerts(session) == []
+
+
+async def test_hold_only_for_one_platform_top_ups(session: AsyncSession, vault: Vault) -> None:
+    listing = await _setup(session, vault)
+    listing.kind, listing.platform = "topup", "PC, PlayStation"
+    with pytest.raises(schedule.ScheduleError):
+        schedule.set_hold_sellers(session, ACTOR, listing, ["ehks"])
+    schedule.set_hold_sellers(session, ACTOR, listing, [])  # clearing is always allowed
+
+
+async def test_api_hold_sellers_and_confirm(
+    auth_client, session: AsyncSession, vault: Vault
+) -> None:  # type: ignore[no-untyped-def]
+    listing = await _setup(session, vault)
+    listing.kind, listing.platform = "topup", "PlayStation"
+    await session.commit()
+    url = f"/api/v1/stores/{vault.store_id}/listings/{vault.listing_id}/schedule"
+    r = await auth_client.put(
+        url, json={"off": "01:00", "on": "10:00", "hold_sellers": ["ehks", " "]}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["schedule_hold_sellers"] == ["ehks"] and r.json()["schedule_held"] is False
+    r = await auth_client.post(f"{url}/turn-on-anyway")
+    assert r.status_code == 409  # nothing is waiting

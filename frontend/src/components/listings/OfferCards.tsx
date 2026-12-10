@@ -107,7 +107,7 @@ function Shell({
         <StateBadge listing={listing} />
       </div>
       {children}
-      <ScheduleLine listing={listing} />
+      <ScheduleLine storeId={storeId} listing={listing} />
       <div className="mt-auto flex justify-end gap-2 border-t border-line pt-2">
         {url && (
           <a

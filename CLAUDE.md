@@ -67,7 +67,7 @@ uv run alembic revision -m "..."   # new migration; keep one head
 # frontend
 cd frontend
 npm ci
-npx tsc --noEmit && npm run lint && npm run build
+npm run typecheck && npm test -- --run && npm run build
 ```
 
 Local run: see `README.md` (ZP_DATABASE_URL, ZP_SECRET_KEYS from
@@ -87,7 +87,7 @@ Local run: see `README.md` (ZP_DATABASE_URL, ZP_SECRET_KEYS from
 
 ## Deploy procedure
 
-1. All checks green (tests, ruff, mypy, tsc, lint, build). Commit and push.
+1. All checks green (pytest, ruff, mypy, typecheck, frontend tests, build). Commit and push.
 2. `python scripts/build_windows_kit.py` → kit zip containing a `VERSION` file.
 3. Copy the zip to the server (`C:\_staging`), extract to `C:\ZephyrKit`.
 4. Find `update.ps1` (`Get-ChildItem -Recurse`) and run it with `-Root C:\ZephyrPlatform`

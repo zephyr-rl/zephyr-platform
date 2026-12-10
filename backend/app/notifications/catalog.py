@@ -136,6 +136,25 @@ EVENTS: dict[str, EventInfo] = {
             group="Stock",
         ),
         EventInfo(
+            "offer.schedule_held",
+            "Scheduled turn-on held",
+            "The schedule did not turn an offer on because a seller you named is selling the "
+            "same product (and when it turns on after that).",
+            {
+                **_STORE,
+                "listing": ("Listing", "Credits"),
+                "platform": ("Platform", "PC"),
+                "sellers": ("Sellers seen", "ehks"),
+                "message": (
+                    "What happened",
+                    "ehks is selling Rocket Pass on PC, so “Credits” was not turned on at 10:00. "
+                    "Open Listings and press “Turn on anyway”, or it turns on by itself when "
+                    "ehks stops selling.",
+                ),
+            },
+            group="Stock",
+        ),
+        EventInfo(
             "report.daily_ready",
             "Daily report",
             "The day's sales summary, sent once per store at the report time.",
@@ -337,6 +356,18 @@ PRESETS: tuple[Preset, ...] = (
             "color": "#E67E22",
             "fields": [],
             "footer": "Zephyr Platform • Resale",
+        },
+    ),
+    Preset(
+        "schedule-held",
+        "Scheduled turn-on held",
+        "offer.schedule_held",
+        {
+            "title": "⏸️ {listing} ({platform}) not turned on",
+            "description": "{message}",
+            "color": "#F1C40F",
+            "fields": [_f("Selling now", "**{sellers}**")],
+            "footer": "Zephyr Platform • Offer schedule",
         },
     ),
     Preset(

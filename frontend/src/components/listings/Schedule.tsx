@@ -26,17 +26,57 @@ export function scheduleLabel(listing: Listing): string | null {
   return `Paused ${listing.schedule_off}–${listing.schedule_on}`;
 }
 
-/** One line under the offer when it has a schedule. */
-export function ScheduleLine({ listing }: { listing: Listing }) {
+/** One line under the offer when it has a schedule (and the held turn-on, if any). */
+export function ScheduleLine({
+  storeId,
+  listing,
+}: {
+  storeId: number;
+  listing: Listing;
+}) {
+  const queryClient = useQueryClient();
+  const confirm = useMutation({
+    mutationFn: () =>
+      api<Listing>(
+        `/stores/${storeId}/listings/${listing.id}/schedule/turn-on-anyway`,
+        { method: "POST" },
+      ),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["listings", storeId] });
+      toast.success(
+        `${listing.title.slice(0, 50)}: turning on within a minute`,
+      );
+    },
+    onError: (e) =>
+      toast.error("Could not confirm", { description: e.message }),
+  });
   const label = scheduleLabel(listing);
   if (!label) return null;
+  const hold = listing.schedule_hold_sellers.length
+    ? ` · held while ${listing.schedule_hold_sellers.join(", ")} sell${listing.schedule_hold_sellers.length === 1 ? "s" : ""}`
+    : "";
   return (
-    <p
-      className="text-[12px] text-muted"
-      title={listing.schedule_note ?? "No scheduled change yet"}
-    >
-      Schedule: {label} every day
-    </p>
+    <>
+      <p
+        className="text-[12px] text-muted"
+        title={listing.schedule_note ?? "No scheduled change yet"}
+      >
+        Schedule: {label} every day{hold}
+      </p>
+      {listing.schedule_held && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[12px]">
+          <span className="min-w-0 flex-1">{listing.schedule_note}</span>
+          <Button
+            size="sm"
+            variant="secondary"
+            busy={confirm.isPending}
+            onClick={() => confirm.mutate()}
+          >
+            Turn on anyway
+          </Button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -84,8 +124,18 @@ function ScheduleDialog({
   const queryClient = useQueryClient();
   const [off, setOff] = useState(listing.schedule_off ?? "01:00");
   const [on, setOn] = useState(listing.schedule_on ?? "09:00");
+  const [hold, setHold] = useState(listing.schedule_hold_sellers.join(", "));
+  const canHold = listing.kind === "topup";
+  const sellers = hold
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
   const save = useMutation({
-    mutationFn: (body: { off: string | null; on: string | null }) =>
+    mutationFn: (body: {
+      off: string | null;
+      on: string | null;
+      hold_sellers?: string[];
+    }) =>
       api<Listing>(`/stores/${storeId}/listings/${listing.id}/schedule`, {
         method: "PUT",
         body,
@@ -142,6 +192,15 @@ function ScheduleDialog({
           onBlur={() => setOn(padded(on))}
         />
       </div>
+      {canHold && (
+        <TextField
+          label="Don't turn on while these sellers are selling"
+          hint="Eldorado seller names, separated by commas. If one of them is selling Rocket Pass on this offer's platform at the turn-on time, the offer stays paused and you get an alert to confirm; it turns on by itself when they stop."
+          placeholder="ehks"
+          value={hold}
+          onChange={(e) => setHold(e.target.value)}
+        />
+      )}
       {(off !== "" && !offOk) || (on !== "" && !onOk) ? (
         <p className="text-[13px] text-danger">
           Use 24-hour time, from 00:00 to 23:59.
@@ -161,7 +220,9 @@ function ScheduleDialog({
         {scheduleLabel(listing) ? (
           <Button
             variant="ghost"
-            onClick={() => save.mutate({ off: null, on: null })}
+            onClick={() =>
+              save.mutate({ off: null, on: null, hold_sellers: [] })
+            }
             disabled={save.isPending}
           >
             Remove schedule
@@ -177,7 +238,13 @@ function ScheduleDialog({
             variant="primary"
             busy={save.isPending}
             disabled={!valid}
-            onClick={() => save.mutate({ off: padded(off), on: padded(on) })}
+            onClick={() =>
+              save.mutate({
+                off: padded(off),
+                on: padded(on),
+                ...(canHold ? { hold_sellers: sellers } : {}),
+              })
+            }
           >
             Save
           </Button>

@@ -128,6 +128,12 @@ class Listing(TimestampMixin, Base):
     schedule_applied: Mapped[str | None] = mapped_column(String(3))  # "off" / "on" last applied
     schedule_last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     schedule_note: Mapped[str | None] = mapped_column(Text)
+    # Do not turn on while one of these sellers (comma-separated) is selling the same product
+    # on the same platform: ask the owner instead ("Turn on anyway" sets the override).
+    schedule_hold_sellers: Mapped[str | None] = mapped_column(Text)
+    schedule_held_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    schedule_hold_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    schedule_hold_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Part of a cross-platform card: its vault settings come from the card.
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("listing_groups.id", ondelete="SET NULL"), index=True

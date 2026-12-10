@@ -58,6 +58,8 @@ class ListingOut(BaseModel):
     schedule_off: str | None  # "HH:MM", store time
     schedule_on: str | None
     schedule_note: str | None
+    schedule_hold_sellers: list[str]
+    schedule_held: bool  # waiting for "Turn on anyway" (a named seller is selling)
     remote_expires_at: datetime | None
     resale_offer_id: str | None
     resale_max_price: str | None
@@ -87,6 +89,13 @@ class ListingPatch(BaseModel):
 class ScheduleIn(BaseModel):
     off: time | None = Field(None, description="Pause time, store time zone (HH:MM).")
     on: time | None = Field(None, description="Turn-on time, store time zone (HH:MM).")
+    hold_sellers: list[str] | None = Field(
+        None,
+        description=(
+            "Do not turn on while these Eldorado sellers sell the same top-up on the same "
+            "platform (ask first). Null keeps the current list."
+        ),
+    )
 
 
 class RestockOut(BaseModel):
@@ -177,6 +186,8 @@ async def _out(session: SessionDep, listings: list[Listing]) -> list[ListingOut]
             schedule_off=f"{x.schedule_off:%H:%M}" if x.schedule_off else None,
             schedule_on=f"{x.schedule_on:%H:%M}" if x.schedule_on else None,
             schedule_note=x.schedule_note,
+            schedule_hold_sellers=schedule.hold_sellers(x),
+            schedule_held=x.schedule_held_since is not None,
             remote_expires_at=x.remote_expires_at,
             resale_offer_id=x.resale_offer_id,
             resale_max_price=str(x.resale_max_price) if x.resale_max_price is not None else None,
@@ -244,6 +255,22 @@ async def update(
     except service.NotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     except service.ListingError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    await session.commit()
+    return (await _out(session, [listing]))[0]
+
+
+@router.post("/{listing_id}/schedule/turn-on-anyway", response_model=ListingOut)
+async def turn_on_anyway(
+    store_id: int, listing_id: int, auth: OwnerDep, session: SessionDep
+) -> ListingOut:
+    """Confirm turning on an offer the schedule held back; it is turned on within a minute."""
+    try:
+        listing = await service.get_listing(session, store_id, listing_id)
+        schedule.turn_on_anyway(session, auth.actor, listing)
+    except service.NotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    except schedule.ScheduleError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     await session.commit()
     return (await _out(session, [listing]))[0]
@@ -333,6 +360,8 @@ async def set_schedule(
             body.off.replace(second=0, microsecond=0) if body.off else None,
             body.on.replace(second=0, microsecond=0) if body.on else None,
         )
+        if body.hold_sellers is not None:
+            schedule.set_hold_sellers(session, auth.actor, listing, body.hold_sellers)
     except service.NotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     except schedule.ScheduleError as exc:
