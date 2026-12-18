@@ -98,8 +98,12 @@ Local run: see `README.md` (ZP_DATABASE_URL, ZP_SECRET_KEYS from
 
 - **Zephyr:** live on the platform; old ZephyrStore service stopped and set to Manual.
   Auto-restock is ON.
-- **Kawai, Jewelry:** still served by the old bots; platform stores in **shadow mode**.
-  Next: Kawai cut-over (after ~3 days of shadow comparison), then Jewelry.
+- **Kawai:** live on the platform since 2026-12-18; old `Eldorado-Kawai` service stopped and set
+  to Manual. Old accounts DB: `C:\EldoradoBots\Eldorado API - Kawai smurf\account_manager\accounts.sqlite3`.
+- **Jewelry:** still served by the old bot; platform store in **shadow mode**. Next cut-over.
+- **Price Sniper** (old bot, `C:\EldoradoBots\price-sniper`, service `Eldorado-PriceSniper`): prices
+  the Credits top-ups; lowers 0.20 at a time until Featured Seller; ignores ehks (owner's friend).
+- Server SSH is key-only (2026-12-14); Remote Desktop has NLA on.
 
 ## Domain notes and lessons from production incidents
 
