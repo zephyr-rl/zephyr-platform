@@ -603,3 +603,9 @@ a test message on a Discord test channel (acceptance criterion of Stage 7).
 - With the owner's explicit OK: `Eldorado-Kawai` stopped and set to Manual; final `migrate-legacy --sync-removed` (old DB `account_manager\accounts.sqlite3`: 6402 = 6402, 53 accounts taken out of sale, 58 in stock and in the old history left as before, counts reconcile); shadow mode off (`scripts/cutover/shadow_off_store.py kawai`, actor `claude:cutover-owner-ok`).
 - After: orders.poll, deliveries.check_replies, chat_monitor.scan, listings.* and reports.daily run for Kawai without errors; no shadow.* decision recorded. The 2 orders shown as "unknown" (45845948, eaa3f495) are Completed on Eldorado: nothing to deliver.
 - Jewelry stays in shadow.
+
+## 2026-12-18 22:05 UTC — Jewelry cut-over: live on the platform (all three stores now on the platform)
+
+- Shadow comparison, 7 days: deliveries 20 the same; 2 only in the old bot (373f8c29, 591b764d): the buyer confirmed within a minute and the old bot (orders every 20 s) delivered before the platform (every 60 s) first saw the order. Vault uploads are not comparable one to one while both systems read the same live vault (whoever fills it first); the real difference was the target: old bot `targetStock` 1, platform 5 on the three "Sky Blue Affluenter" offers. Owner chose to keep 5.
+- With the owner's explicit OK: `Eldorado-Jewelry` stopped and set to Manual; final `migrate-legacy --sync-removed` (old DB `account_manager\accounts.sqlite3`: 72 = 72, 102 taken out of sale since the first import, 29 in stock and in the old manual-extraction history left available as for the other stores, counts reconcile); shadow mode off (`shadow_off_store.py jewelry`); no open order had a shadow fulfilment.
+- After: orders.poll, deliveries.check_replies, chat_monitor.scan, listings.*, reports.daily and restock.run (vaults PC 9/5, PlayStation 5/5, Xbox 8/5) run without errors.
