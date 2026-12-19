@@ -132,3 +132,5 @@ Local run: see `README.md` (ZP_DATABASE_URL, ZP_SECRET_KEYS from
   `/en/orders/<ID>/`; the delivered data is in `.order-secrets-list .secret-placeholder`.
   The first real automatic purchase must be watched together with the owner.
 - All time displays use 24-hour format (`hourCycle: "h23"`).
+- Buyer replies: **no typo tolerance** (owner's rule). A misspelled CONFIRM/CANCEL never delivers or
+  cancels; every new reply is read before deciding (a later clear reply wins).
