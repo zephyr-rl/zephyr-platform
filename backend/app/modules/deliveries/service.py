@@ -940,70 +940,76 @@ async def _read_replies(ctx: Context) -> Reply | None:
         )
         return None
 
-    for message in (m for m in new if not m.from_seller):
-        reply = classify(message.text, cfg.reply_languages)
+    # Read every new buyer reply before deciding. (The old loop stopped at the first unclear one,
+    # so "comfirm" + "CONFIRM" read together skipped the CONFIRM: order a0f8ae65, 2026-12-19.)
+    buyer = [m for m in new if not m.from_seller]
+    if not buyer:
+        return None
+    replies = [(m, classify(m.text, cfg.reply_languages)) for m in buyer]
+    for message, reply in replies:
         note(
             s, f, "buyer_replied", f"Buyer replied; read as {reply.value}.", text=message.text[:300]
         )
-        if reply is Reply.confirm:
-            f.buyer_confirmed_at = utcnow()
-            set_state(f, FulfilmentState.pending)
-            note(s, f, "confirmed", "The buyer confirmed. Delivering.")
-            return Reply.confirm
-        if reply is Reply.cancel:
-            await remote.cancel_order(order.remote_id, "Buyer_Does_Not_Need_It_Anymore")
-            await _send(ctx, cfg.cancellation, kind="cancellation")
-            set_state(f, FulfilmentState.cancelled)
-            note(s, f, "cancelled", "The buyer asked to cancel. Order cancelled and refunded.")
-            events.publish(
-                s, "order.cancelled", {"order": order.remote_id, "by": "buyer"}, store_id=f.store_id
-            )
-            return Reply.cancel
-        language = foreign_language(message.text) if reply is Reply.unknown else None
-        if language is not None:
-            if not await _language_clarification_sent(s, f):
-                await _send(ctx, cfg.language_clarification, kind="language_clarification")
-                note(
-                    s,
-                    f,
-                    "language_clarification_sent",
-                    f"The buyer replied in {language}. Asked them to answer CONFIRM or CANCEL in "
-                    "English; nothing was delivered or cancelled.",
-                    language=language,
-                )
-                events.publish(
-                    s,
-                    "order.delivery_failed",
-                    {
-                        "order": order.remote_id,
-                        "error": (
-                            f'The buyer replied in {language}: "{message.text[:120]}". They were '
-                            "asked to answer CONFIRM or CANCEL in English. Still waiting; nothing "
-                            "was delivered or cancelled."
-                        ),
-                    },
-                    store_id=f.store_id,
-                )
-                return Reply.unknown
-            set_state(f, FulfilmentState.needs_attention)
+    clear = {reply for _, reply in replies if reply in (Reply.confirm, Reply.cancel)}
+    if clear == {Reply.confirm, Reply.cancel}:
+        set_state(f, FulfilmentState.needs_attention)
+        note(
+            s,
+            f,
+            "conflicting_replies",
+            "The buyer answered both CONFIRM and CANCEL. Please answer in the chat.",
+        )
+        events.publish(
+            s,
+            "order.delivery_failed",
+            {"order": order.remote_id, "error": "the buyer replied both CONFIRM and CANCEL"},
+            store_id=f.store_id,
+        )
+        return None
+    decided = next(iter(clear), None)
+    message, reply = replies[-1]
+    if decided is not None:
+        reply = decided
+    if reply is Reply.confirm:
+        f.buyer_confirmed_at = utcnow()
+        set_state(f, FulfilmentState.pending)
+        note(s, f, "confirmed", "The buyer confirmed. Delivering.")
+        return Reply.confirm
+    if reply is Reply.cancel:
+        await remote.cancel_order(order.remote_id, "Buyer_Does_Not_Need_It_Anymore")
+        await _send(ctx, cfg.cancellation, kind="cancellation")
+        set_state(f, FulfilmentState.cancelled)
+        note(s, f, "cancelled", "The buyer asked to cancel. Order cancelled and refunded.")
+        events.publish(
+            s, "order.cancelled", {"order": order.remote_id, "by": "buyer"}, store_id=f.store_id
+        )
+        return Reply.cancel
+    foreign = [(m, lang) for m, _ in replies if (lang := foreign_language(m.text))]
+    language = foreign[-1][1] if reply is Reply.unknown and foreign else None
+    if language is not None:
+        message = foreign[-1][0]
+        if not await _language_clarification_sent(s, f):
+            await _send(ctx, cfg.language_clarification, kind="language_clarification")
             note(
                 s,
                 f,
-                "unclear_reply",
-                f"The buyer replied in {language} again. Please answer in the chat.",
+                "language_clarification_sent",
+                f"The buyer replied in {language}. Asked them to answer CONFIRM or CANCEL in "
+                "English; nothing was delivered or cancelled.",
+                language=language,
             )
             events.publish(
                 s,
                 "order.delivery_failed",
-                {"order": order.remote_id, "error": f"The buyer keeps replying in {language}."},
+                {
+                    "order": order.remote_id,
+                    "error": (
+                        f'The buyer replied in {language}: "{message.text[:120]}". They were '
+                        "asked to answer CONFIRM or CANCEL in English. Still waiting; nothing "
+                        "was delivered or cancelled."
+                    ),
+                },
                 store_id=f.store_id,
-            )
-            return Reply.unknown
-        if not f.clarification_sent:
-            await _send(ctx, cfg.clarification, kind="clarification")
-            f.clarification_sent = True
-            note(
-                s, f, "clarification_sent", "The reply was not clear: sent the clarification once."
             )
             return Reply.unknown
         set_state(f, FulfilmentState.needs_attention)
@@ -1011,16 +1017,34 @@ async def _read_replies(ctx: Context) -> Reply | None:
             s,
             f,
             "unclear_reply",
-            "The buyer's reply is still not clear. Please answer in the chat.",
+            f"The buyer replied in {language} again. Please answer in the chat.",
         )
         events.publish(
             s,
             "order.delivery_failed",
-            {"order": order.remote_id, "error": "unclear buyer reply"},
+            {"order": order.remote_id, "error": f"The buyer keeps replying in {language}."},
             store_id=f.store_id,
         )
         return Reply.unknown
-    return None
+    if not f.clarification_sent:
+        await _send(ctx, cfg.clarification, kind="clarification")
+        f.clarification_sent = True
+        note(s, f, "clarification_sent", "The reply was not clear: sent the clarification once.")
+        return Reply.unknown
+    set_state(f, FulfilmentState.needs_attention)
+    note(
+        s,
+        f,
+        "unclear_reply",
+        "The buyer's reply is still not clear. Please answer in the chat.",
+    )
+    events.publish(
+        s,
+        "order.delivery_failed",
+        {"order": order.remote_id, "error": "unclear buyer reply"},
+        store_id=f.store_id,
+    )
+    return Reply.unknown
 
 
 # ---- owner actions -----------------------------------------------------------------------------

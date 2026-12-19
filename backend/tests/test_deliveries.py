@@ -475,6 +475,42 @@ async def test_unclear_reply_gets_one_clarification_then_a_person(
     assert shop.market.deliveries == []
 
 
+async def test_typo_then_confirm_read_together_delivers(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    """Order a0f8ae65 (2026-12-19): "comfirm" then "CONFIRM" arrived between two reads. The first
+    unclear reply used to end the read and the CONFIRM was skipped."""
+    await _awaiting_buyer(session, shop)
+    shop.buyer_says("comfirm")
+    shop.buyer_says("CONFIRM")
+    assert await service.check_replies(platform, shop.store_id) == 1
+    await shop.run_jobs()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.done
+    assert not any("Clarification" in m for m in shop.seller_messages())
+
+
+async def test_confirm_and_cancel_in_one_read_goes_to_a_person(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    await _awaiting_buyer(session, shop)
+    shop.buyer_says("CONFIRM")
+    shop.buyer_says("cancel")
+    await service.check_replies(platform, shop.store_id)
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    assert shop.market.deliveries == [] and shop.market.orders["A1"].state is OrderState.paid
+
+
+async def test_two_unclear_replies_in_one_read_get_one_clarification(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    await _awaiting_buyer(session, shop)
+    shop.buyer_says("hello?")
+    shop.buyer_says("hmm")
+    await service.check_replies(platform, shop.store_id)
+    assert (await shop.fulfilment(session)).state is FulfilmentState.awaiting_buyer
+    assert sum("Clarification" in m for m in shop.seller_messages()) == 1
+
+
 async def test_seller_writing_in_the_chat_stops_automation(
     session: AsyncSession, shop: Shop, platform: Platform
 ) -> None:
