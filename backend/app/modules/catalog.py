@@ -230,6 +230,10 @@ class DeliveriesModule(DeclaredModule):
         from app.listings import schedule_jobs
 
         schedule_jobs.register(ctx)
+        # Clears old finished runs of the periodic tasks (about 30,000 a day).
+        ctx.periodic.append(
+            PeriodicTask("jobs-prune", "jobs.prune", timedelta(hours=1), per_store=False)
+        )
         ctx.periodic.append(
             PeriodicTask("offer-schedule", "listings.schedule", timedelta(seconds=60))
         )

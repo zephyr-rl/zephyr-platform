@@ -297,3 +297,32 @@ def test_http_client_logs_never_show_urls() -> None:
         assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
     finally:
         root.handlers[:] = saved
+
+
+async def test_prune_deletes_only_old_finished_periodic_runs(
+    session: AsyncSession, platform: Platform
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import select, update
+
+    from app.core.db import utcnow
+
+    old = utcnow() - timedelta(days=4)
+    rows = {
+        "periodic:a:1:1": ("done", old),
+        "periodic:a:1:2": ("done", utcnow()),
+        "periodic:a:1:3": ("dead", old),
+        "fulfil:7:start": ("done", old),  # what keeps a delivery from running twice
+    }
+    for key, (state, finished) in rows.items():
+        job_id = await jobs.enqueue(session, "x", idempotency_key=key)
+        await session.execute(
+            update(jobs.Job)
+            .where(jobs.Job.id == job_id)
+            .values(state=jobs.JobState(state), finished_at=finished)
+        )
+    await session.commit()
+    assert await jobs.prune(platform.db.sessionmaker) == 1
+    left = set(await session.scalars(select(jobs.Job.idempotency_key)))
+    assert left == set(rows) - {"periodic:a:1:1"}

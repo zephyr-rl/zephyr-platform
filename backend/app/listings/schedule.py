@@ -116,6 +116,19 @@ def wanted(off: time, on: time, now: time) -> Wanted:
     return "off" if now >= off or now < on else "on"
 
 
+def last_turn_on(on: time, local: datetime) -> datetime:
+    """The most recent turn-on moment at or before local time ``local``."""
+    moment = local.replace(hour=on.hour, minute=on.minute, second=0, microsecond=0)
+    return moment if moment <= local else moment - timedelta(days=1)
+
+
+def _end_hold(listing: Listing) -> None:
+    listing.schedule_held_since = None
+    listing.schedule_hold_checked_at = None
+    listing.schedule_hold_override = False
+    listing.schedule_hold_clear = False
+
+
 def describe(off: time | None, on: time | None) -> str | None:
     if off is None or on is None:
         return None
@@ -159,7 +172,8 @@ async def run_store(platform: Platform, store_id: int, now: datetime | None = No
         store = await session.get(Store, store_id)
         if store is None or not store.is_active:
             return 0
-        local = now.astimezone(ZoneInfo(store.timezone)).time().replace(second=0, microsecond=0)
+        local_now = now.astimezone(ZoneInfo(store.timezone))
+        local = local_now.time().replace(second=0, microsecond=0)
         rows = list(
             await session.scalars(
                 select(Listing).where(
@@ -174,6 +188,19 @@ async def run_store(platform: Platform, store_id: int, now: datetime | None = No
         for listing in rows:
             assert listing.schedule_off is not None and listing.schedule_on is not None
             want = wanted(listing.schedule_off, listing.schedule_on, local)
+            # A hold belongs to one turn-on: it ends with the day, so the next turn-on decides
+            # from scratch (an unconfirmed hold kept the offers off for days in December 2026).
+            if listing.schedule_held_since is not None and (
+                want == "off"
+                or listing.schedule_held_since < last_turn_on(listing.schedule_on, local_now)
+            ):
+                _end_hold(listing)
+                if want == "off":
+                    listing.schedule_note = (
+                        f"{local_now:%d/%m %H:%M}: stayed paused all day (nobody confirmed). "
+                        f"Checked again at {listing.schedule_on:%H:%M}."
+                    )
+                await session.commit()
             if want == listing.schedule_applied:
                 continue
             if listing.schedule_applied is None and want == "on":
@@ -254,7 +281,8 @@ async def _held(session: AsyncSession, store: Store, listing: Listing, now: date
     """True when the turn-on must wait. At the turn-on time: held when a named seller is selling
     on the same platform (or the market cannot be read), with one alert. Once held, it stays
     paused until the owner confirms "Turn on anyway"; when the sellers stop, a second alert asks
-    for that confirmation (they may be back a few minutes later)."""
+    for that confirmation (they may be back a few minutes later). The hold ends with the day:
+    see ``run_store``."""
     sellers = hold_sellers(listing)
     if (
         not sellers

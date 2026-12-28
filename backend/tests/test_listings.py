@@ -55,9 +55,13 @@ async def _listing(session: AsyncSession, remote_id: str) -> Listing:
 async def test_sync_creates_listings_as_manual_and_only_reads(
     session: AsyncSession, platform: Platform, server: EldoradoServer
 ) -> None:
-    store_id, _ = await _store_with_eldorado(session, platform)
+    store_id, connection_id = await _store_with_eldorado(session, platform)
+    connection = await session.get(MarketplaceConnection, connection_id)
+    assert connection is not None
+    connection.status_detail = "Eldorado unreachable"  # left by an earlier failure
     result = await service.sync_listings(session, platform, ACTOR, store_id)
     await session.commit()
+    assert connection.status == "connected" and connection.status_detail is None
     assert (result.created, result.updated, result.removed, result.errors) == (4, 0, 0, [])
     listings = list(await session.scalars(select(Listing).order_by(Listing.remote_offer_id)))
     assert [(x.remote_offer_id, x.kind, x.remote_state) for x in listings] == [

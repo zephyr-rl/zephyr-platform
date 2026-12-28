@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.connectors.base import ConnectorError
+from app.core import jobs as job_queue
 from app.core.jobs import JobContext, RetryLater, backoff
 from app.core.modules import ModuleContext
 from app.core.platform import Platform
@@ -42,7 +43,12 @@ async def check_replies(ctx: JobContext, payload: dict[str, Any]) -> dict[str, A
     return {"decisions": await service.check_replies(_platform(ctx), ctx.store_id)}
 
 
+async def prune_history(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"deleted": await job_queue.prune(ctx.sessionmaker)}
+
+
 def register(ctx: ModuleContext) -> None:
+    ctx.jobs.register("jobs.prune", prune_history)
     ctx.jobs.register("orders.poll", poll)
     ctx.jobs.register(service.PROCESS_JOB, process)
     ctx.jobs.register("deliveries.check_replies", check_replies)

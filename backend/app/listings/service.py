@@ -66,6 +66,7 @@ async def sync_listings(
         finally:
             await connector.aclose()
         connection.status, connection.last_checked_at = "connected", now
+        connection.status_detail = None  # an old error must not stay next to "connected"
         existing = {
             listing.remote_offer_id: listing
             for listing in await session.scalars(

@@ -406,6 +406,7 @@ export interface OrderRow {
   created_at: string;
   fulfilment_id: number | null;
   fulfilment_state: FulfilmentState | null;
+  can_deliver_now: boolean;
   mode: string | null;
   shadow: boolean;
   units: number | null;

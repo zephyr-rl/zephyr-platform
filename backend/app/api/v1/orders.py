@@ -55,6 +55,7 @@ class OrderOut(BaseModel):
     shadow: bool
     units: int | None
     last_error: str | None
+    can_deliver_now: bool
 
 
 class EventOut(BaseModel):
@@ -92,6 +93,7 @@ def _out(order: Order, f: Fulfilment | None) -> OrderOut:
         shadow=f.shadow if f else False,
         units=f.units if f else None,
         last_error=f.last_error if f else None,
+        can_deliver_now=service.can_deliver_now(f) if f else False,
     )
 
 
@@ -210,6 +212,20 @@ async def retry(store_id: int, order_id: int, auth: OwnerDep, session: SessionDe
     order, f = await _fulfilment(session, store_id, order_id, lock=True)
     try:
         await service.retry(session, auth.actor, f)
+    except service.ActionError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    await session.commit()
+    return _out(order, f)
+
+
+@router.post("/{order_id}/deliver-now", response_model=OrderOut)
+async def deliver_now(
+    store_id: int, order_id: int, auth: OwnerDep, session: SessionDep
+) -> OrderOut:
+    """Deliver without waiting for the buyer's CONFIRM."""
+    order, f = await _fulfilment(session, store_id, order_id, lock=True)
+    try:
+        await service.deliver_now(session, auth.actor, f)
     except service.ActionError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     await session.commit()

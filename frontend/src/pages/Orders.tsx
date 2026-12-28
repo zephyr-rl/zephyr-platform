@@ -43,7 +43,7 @@ function OrderDialog({ storeId, orderId, onClose }: { storeId: number; orderId: 
     queryFn: () => api<OrderDetail>(`/stores/${storeId}/orders/${orderId}`),
     refetchInterval: 5000,
   });
-  const act = async (action: "approve" | "retry" | "resolve", done: string) => {
+  const act = async (action: "approve" | "retry" | "deliver-now" | "resolve", done: string) => {
     try {
       await api(`/stores/${storeId}/orders/${orderId}/${action}`, { method: "POST", body: action === "resolve" ? { reason } : undefined });
       await queryClient.invalidateQueries({ queryKey: ["orders", storeId] });
@@ -108,8 +108,17 @@ function OrderDialog({ storeId, orderId, onClose }: { storeId: number; orderId: 
               onConfirm={() => act("approve", "Delivery approved")}
             />
           )}
+          {o.can_deliver_now && (
+            <ConfirmDialog
+              trigger={<Button variant="primary">Deliver now</Button>}
+              title={`Deliver order ${o.remote_id} now?`}
+              description={`${plural(o.units ?? 1, "account")} will be sent to the buyer in the chat and the order marked delivered, without waiting for their CONFIRM. This cannot be undone.`}
+              confirmLabel="Deliver now"
+              onConfirm={() => act("deliver-now", "Delivering the order")}
+            />
+          )}
           {state === "needs_attention" && (
-            <Button variant="primary" onClick={() => act("retry", "Retrying the delivery")}>
+            <Button variant={o.can_deliver_now ? undefined : "primary"} onClick={() => act("retry", "Retrying the delivery")}>
               Retry
             </Button>
           )}

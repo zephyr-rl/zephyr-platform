@@ -43,7 +43,7 @@ from app.core.platform import Platform
 from app.listings.models import DeliveryMode, Listing
 from app.modules.catalog import DeliveriesSettings, TopUpsSettings
 from app.modules.deliveries import messages
-from app.modules.deliveries.replies import Reply, classify, foreign_language
+from app.modules.deliveries.replies import Reply, classify, exact_command, foreign_language
 from app.orders.models import (
     ACTIVE_STATES,
     Fulfilment,
@@ -62,6 +62,8 @@ log = logging.getLogger(__name__)
 ACTOR = audit.Actor.system("deliveries")
 MAX_ATTEMPTS = 6
 PROCESS_JOB = "deliveries.process"
+# An order stopped by an unclear reply keeps being read this long for a clear CONFIRM / CANCEL.
+LATE_REPLIES = timedelta(hours=48)
 
 
 class NotEnoughStock(Exception):
@@ -177,6 +179,8 @@ async def poll_store(platform: Platform, store_id: int) -> PollResult:
                 result.seen += 1
                 created = await _record_order(session, store, connection, remote, settings, topups)
                 result.new_paid += created
+        await session.flush()
+        await close_finished(session, store_id)
         await session.commit()
     return result
 
@@ -355,6 +359,63 @@ async def _follow_remote_state(
                 "delivered_elsewhere",
                 "The order was delivered outside the platform; nothing was sent from here.",
             )
+
+
+async def close_finished(session: AsyncSession, store_id: int) -> int:
+    """Orders that needed the owner but are already closed on the marketplace stop asking for
+    attention. Left for a person: credentials sent on a cancelled order, accounts whose send
+    may have gone out, and resale purchases (something was bought for them)."""
+    rows = (
+        await session.execute(
+            select(Fulfilment, Order)
+            .join(Order, Order.id == Fulfilment.order_id)
+            .where(
+                Fulfilment.store_id == store_id,
+                Fulfilment.state == FulfilmentState.needs_attention,
+                Fulfilment.shadow.is_(False),
+                Fulfilment.mode != DeliveryMode.resale.value,
+                Order.state.in_(
+                    [
+                        OrderState.cancelled.value,
+                        OrderState.refunded.value,
+                        OrderState.delivered.value,
+                        OrderState.completed.value,
+                    ]
+                ),
+            )
+            .with_for_update(of=Fulfilment, skip_locked=True)
+        )
+    ).all()
+    closed = 0
+    for f, order in rows:
+        states = set(
+            await session.scalars(
+                select(StockItem.state)
+                .join(Reservation, Reservation.item_id == StockItem.id)
+                .where(Reservation.fulfilment_id == f.id)
+            )
+        )
+        cancelled = order.state in (OrderState.cancelled.value, OrderState.refunded.value)
+        sent = ItemState.delivered in states
+        if (cancelled and sent) or (ItemState.reserved in states and f.attempts > 0):
+            continue
+        await release(session, f, f"order {order.remote_state} on the marketplace")
+        set_state(
+            f,
+            FulfilmentState.cancelled
+            if cancelled
+            else FulfilmentState.done
+            if sent
+            else FulfilmentState.manual,
+        )
+        note(
+            session,
+            f,
+            "closed_on_marketplace",
+            f"The order is {order.remote_state} on the marketplace: nothing left to do here.",
+        )
+        closed += 1
+    return closed
 
 
 # ---- stock ---------------------------------------------------------------------------------
@@ -587,6 +648,28 @@ async def _simulate(ctx: Context) -> bool:
     return False
 
 
+async def _not_paid(ctx: Context, current: RemoteOrder) -> None:
+    """The order can no longer be delivered. Cancelled or delivered ones are closed; any other
+    (a dispute) stops here for the owner instead of staying "Starting" for ever."""
+    f, s = ctx.fulfilment, ctx.session
+    before = f.state
+    await _follow_remote_state(s, f, current)
+    if f.state is not before:
+        return
+    set_state(f, FulfilmentState.needs_attention)
+    f.last_error = (
+        f"The order is {current.remote_state or current.state.value} on the marketplace: "
+        "nothing was sent. Resolve it there."
+    )
+    note(s, f, "not_paid", f.last_error)
+    events.publish(
+        s,
+        "order.delivery_failed",
+        {"order": ctx.order.remote_id, "error": f.last_error},
+        store_id=f.store_id,
+    )
+
+
 async def _start(ctx: Context) -> bool:
     f, s = ctx.fulfilment, ctx.session
     if f.mode == DeliveryMode.manual.value:
@@ -596,7 +679,7 @@ async def _start(ctx: Context) -> bool:
 
     current = await (await ctx.remote()).get_order(ctx.order.remote_id)  # I4: still paid?
     if current.state is not OrderState.paid:
-        await _follow_remote_state(s, f, current)
+        await _not_paid(ctx, current)
         return False
 
     if f.mode == TOPUP:
@@ -803,7 +886,7 @@ async def _send_credentials(ctx: Context) -> bool:
     f, s, order = ctx.fulfilment, ctx.session, ctx.order
     current = await (await ctx.remote()).get_order(order.remote_id)  # I4: still paid?
     if current.state is not OrderState.paid:
-        await _follow_remote_state(s, f, current)
+        await _not_paid(ctx, current)
         return False
     items = await reserved_items(s, f)
     revealed = await stock.reveal(s, ctx.platform, items)
@@ -862,6 +945,26 @@ async def check_replies(platform: Platform, store_id: int) -> int:
                 )
             )
         )
+        stopped = await session.scalars(
+            select(Fulfilment.id).where(
+                Fulfilment.store_id == store_id,
+                Fulfilment.state == FulfilmentState.needs_attention,
+                Fulfilment.shadow.is_(False),
+                Fulfilment.buyer_confirmed_at.is_(None),
+                Fulfilment.state_changed_at > utcnow() - LATE_REPLIES,
+                # Stopped by an unclear reply, and nothing but buyer messages since then.
+                select(FulfilmentEvent.event)
+                .where(
+                    FulfilmentEvent.fulfilment_id == Fulfilment.id,
+                    FulfilmentEvent.event != "buyer_replied",
+                )
+                .order_by(FulfilmentEvent.id.desc())
+                .limit(1)
+                .scalar_subquery()
+                == "unclear_reply",
+            )
+        )
+        ids += list(stopped)
     decided = 0
     for fulfilment_id in ids:
         decided += await _check_one(platform, fulfilment_id)
@@ -876,7 +979,10 @@ async def _check_one(platform: Platform, fulfilment_id: int) -> int:
             .where(Fulfilment.id == fulfilment_id)
             .with_for_update(skip_locked=True)
         )
-        if f is None or f.state is not FulfilmentState.awaiting_buyer:
+        if f is None or f.state not in (
+            FulfilmentState.awaiting_buyer,
+            FulfilmentState.needs_attention,
+        ):
             return 0
         order = await session.get(Order, f.order_id)
         assert order is not None and order.conversation_id
@@ -914,6 +1020,10 @@ async def _language_clarification_sent(session: AsyncSession, f: Fulfilment) -> 
 
 async def _read_replies(ctx: Context) -> Reply | None:
     f, s, order, cfg = ctx.fulfilment, ctx.session, ctx.order, ctx.settings
+    # Late: the order already stopped on an unclear reply. Only the exact word acts, and an
+    # unclear message sends nothing more (Jewelry order 439446cd, 2026-12-26: the CONFIRM came
+    # nine minutes after the order had stopped and nobody read it).
+    late = f.state is FulfilmentState.needs_attention
     remote = await ctx.remote()
     current = await remote.get_order(order.remote_id)
     if current.state is not OrderState.paid:
@@ -945,7 +1055,9 @@ async def _read_replies(ctx: Context) -> Reply | None:
     buyer = [m for m in new if not m.from_seller]
     if not buyer:
         return None
-    replies = [(m, classify(m.text, cfg.reply_languages)) for m in buyer]
+    replies = [
+        (m, exact_command(m.text) if late else classify(m.text, cfg.reply_languages)) for m in buyer
+    ]
     for message, reply in replies:
         note(
             s, f, "buyer_replied", f"Buyer replied; read as {reply.value}.", text=message.text[:300]
@@ -984,6 +1096,8 @@ async def _read_replies(ctx: Context) -> Reply | None:
             s, "order.cancelled", {"order": order.remote_id, "by": "buyer"}, store_id=f.store_id
         )
         return Reply.cancel
+    if late:
+        return None
     foreign = [(m, lang) for m, _ in replies if (lang := foreign_language(m.text))]
     language = foreign[-1][1] if reply is Reply.unknown and foreign else None
     if language is not None:
@@ -1127,6 +1241,33 @@ async def retry(session: AsyncSession, actor: audit.Actor, fulfilment: Fulfilmen
         store_id=fulfilment.store_id,
         idempotency_key=f"fulfil:{fulfilment.id}:retry:{count}",
     )
+
+
+DELIVER_NOW_MODES = (DeliveryMode.auto.value, DeliveryMode.assisted.value)
+DELIVER_NOW_STATES = (FulfilmentState.needs_attention, FulfilmentState.awaiting_buyer)
+
+
+def can_deliver_now(fulfilment: Fulfilment) -> bool:
+    return (
+        not fulfilment.shadow
+        and fulfilment.mode in DELIVER_NOW_MODES
+        and fulfilment.state in DELIVER_NOW_STATES
+    )
+
+
+async def deliver_now(session: AsyncSession, actor: audit.Actor, fulfilment: Fulfilment) -> None:
+    """The owner decides to deliver without the buyer's CONFIRM. The normal steps follow: the
+    order must still be paid, the stock is reserved and the chat is read before sending."""
+    if not can_deliver_now(fulfilment):
+        raise ActionError("This order cannot be delivered from here.")
+    if fulfilment.buyer_confirmed_at is None:
+        fulfilment.buyer_confirmed_at = utcnow()
+    if fulfilment.approved_by is None:
+        fulfilment.approved_by = actor.label
+    set_state(fulfilment, FulfilmentState.needs_attention)
+    note(session, fulfilment, "deliver_now", "You chose to deliver it now.", actor=actor)
+    await session.flush()
+    await retry(session, actor, fulfilment)
 
 
 async def resolve(

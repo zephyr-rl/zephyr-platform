@@ -24,6 +24,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    delete,
     func,
     select,
     text,
@@ -196,6 +197,40 @@ async def recover_stale(session: AsyncSession, lock_timeout: timedelta) -> int:
         .values(state=JobState.queued, locked_by=None, locked_at=None, run_at=func.now())
     )
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+
+HISTORY = timedelta(days=3)
+PRUNE_BATCH = 5_000
+
+
+async def prune(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    *,
+    older_than: timedelta = HISTORY,
+    max_batches: int = 40,
+) -> int:
+    """Delete old finished runs of periodic tasks, in small transactions. Every other job stays:
+    its idempotency key is what makes a delivery run only once."""
+    cutoff = utcnow() - older_than
+    deleted = 0
+    for _ in range(max_batches):
+        async with sessionmaker() as session, session.begin():
+            ids = (
+                select(Job.id)
+                .where(
+                    Job.state == JobState.done,
+                    Job.idempotency_key.like("periodic:%"),
+                    Job.finished_at < cutoff,
+                )
+                .order_by(Job.id)
+                .limit(PRUNE_BATCH)
+            )
+            result = await session.execute(delete(Job).where(Job.id.in_(ids)))
+            count = int(result.rowcount or 0)  # type: ignore[attr-defined]
+        deleted += count
+        if count < PRUNE_BATCH:
+            break
+    return deleted
 
 
 async def run_one(

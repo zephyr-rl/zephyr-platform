@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -357,3 +357,41 @@ async def test_api_hold_sellers_and_confirm(
     assert r.json()["schedule_hold_sellers"] == ["ehks"] and r.json()["schedule_held"] is False
     r = await auth_client.post(f"{url}/turn-on-anyway")
     assert r.status_code == 409  # nothing is waiting
+
+
+async def test_an_unconfirmed_hold_ends_with_the_day(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    """2026-12-28: held on the 27th, nobody confirmed, and the next day's turn-on never came."""
+    await _held_setup(session, vault)
+    day = timedelta(days=1)
+    fake_market["PC"] = ["ehks"]
+    assert await schedule.run_store(platform, vault.store_id, at("10:00")) == 0
+    fake_market["PC"] = []
+    assert await schedule.run_store(platform, vault.store_id, at("15:00")) == 0  # asks, waits
+    assert len(await _alerts(session)) == 2
+    # Next day, ehks not selling at the turn-on time: turned on, no question.
+    assert await schedule.run_store(platform, vault.store_id, at("01:00") + day) == 0
+    session.expire_all()
+    listing = await session.get(Listing, vault.listing_id)
+    assert listing is not None and listing.schedule_held_since is None
+    assert await schedule.run_store(platform, vault.store_id, at("10:00") + day) == 1
+    assert vault.market.offers[OFFER].state is OfferState.active
+    assert len(await _alerts(session)) == 2
+
+
+async def test_next_day_with_the_seller_there_asks_again(
+    session: AsyncSession, platform: Platform, vault: Vault, fake_market: dict[str, list[str]]
+) -> None:
+    """Also when no run happened during the night (server off)."""
+    await _held_setup(session, vault)
+    day = timedelta(days=1)
+    fake_market["PC"] = ["ehks"]
+    await schedule.run_store(platform, vault.store_id, at("10:00"))
+    assert await schedule.run_store(platform, vault.store_id, at("10:00") + day) == 0
+    assert vault.market.offers[OFFER].state is OfferState.paused
+    alerts = await _alerts(session)
+    assert len(alerts) == 2 and "was not turned on" in alerts[1]
+    # Same day: still held, not asked again.
+    await schedule.run_store(platform, vault.store_id, at("10:06") + day)
+    assert len(await _alerts(session)) == 2

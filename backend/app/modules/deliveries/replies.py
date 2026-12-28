@@ -22,6 +22,13 @@ class Reply(enum.StrEnum):
     unknown = "unknown"
 
 
+def exact_command(text: str) -> Reply:
+    """Only the word CONFIRM or CANCEL alone (any case, punctuation ignored). Used for orders a
+    person already has to look at, where an "ok" or a "no" may answer something else."""
+    word = re.sub(r"[\W_]+", " ", text.casefold()).strip()
+    return {"confirm": Reply.confirm, "cancel": Reply.cancel}.get(word, Reply.unknown)
+
+
 @dataclass(frozen=True)
 class LanguagePack:
     uncertainty: tuple[str, ...] = ()

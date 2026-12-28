@@ -735,3 +735,147 @@ async def test_order_read_before_its_chat_exists_still_gets_its_message(
     await shop.run_jobs()
     assert shop.seller_messages() == ["Hello!"]
     assert (await shop.fulfilment(session)).state is FulfilmentState.done
+
+
+# ---- late replies, deliver now, closed orders ------------------------------------------------
+
+
+async def _stopped_by_unclear(session: AsyncSession, shop: Shop, platform: Platform) -> None:
+    await _awaiting_buyer(session, shop)
+    for said in ("How do i check if i can", "Yes how do i check if i can link another one"):
+        shop.buyer_says(said)
+        await service.check_replies(platform, shop.store_id)
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+
+
+async def test_confirm_after_the_order_stopped_still_delivers(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    """Jewelry order 439446cd (2026-12-26): the CONFIRM came after the order had stopped."""
+    await _stopped_by_unclear(session, shop, platform)
+    sent = len(shop.seller_messages())
+    shop.buyer_says("Hello?")
+    await service.check_replies(platform, shop.store_id)
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    assert len(shop.seller_messages()) == sent  # nothing more is sent
+    shop.buyer_says("CONFIRM")
+    assert await service.check_replies(platform, shop.store_id) == 1
+    await shop.run_jobs()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.done
+    assert await shop.item_states(session) == {"available": 4, "delivered": 1}
+
+
+async def test_late_cancel_refunds(session: AsyncSession, shop: Shop, platform: Platform) -> None:
+    await _stopped_by_unclear(session, shop, platform)
+    shop.buyer_says("Cancel.")
+    await service.check_replies(platform, shop.store_id)
+    assert (await shop.fulfilment(session)).state is FulfilmentState.cancelled
+    assert shop.market.orders["A1"].state is OrderState.cancelled
+
+
+@pytest.mark.parametrize(
+    "said", ["ok", "no", "comfirm", "confirmé", "yes", "cancle", "No dont cancel"]
+)
+async def test_late_replies_need_the_exact_word(
+    session: AsyncSession, shop: Shop, platform: Platform, said: str
+) -> None:
+    await _stopped_by_unclear(session, shop, platform)
+    shop.buyer_says(said)
+    await service.check_replies(platform, shop.store_id)
+    await shop.run_jobs()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    assert shop.market.orders["A1"].state is OrderState.paid and shop.market.deliveries == []
+
+
+async def test_late_confirm_is_ignored_once_the_owner_wrote_or_a_dispute_is_open(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    await _stopped_by_unclear(session, shop, platform)
+    order = shop.market.orders["A1"]
+    shop.market.orders["A1"] = order.model_copy(update={"state": OrderState.disputed})
+    shop.buyer_says("CONFIRM")
+    await service.check_replies(platform, shop.store_id)
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    shop.market.orders["A1"] = order
+    conv = shop.market.messages["conv-A1"]
+    conv.append(
+        ChatMessage(
+            remote_id="s9",
+            conversation_id="conv-A1",
+            author_id="seller",
+            from_seller=True,
+            text="Hi, one moment",
+            sent_at=conv[-1].sent_at + timedelta(seconds=1),
+        )
+    )
+    await service.check_replies(platform, shop.store_id)
+    shop.buyer_says("CONFIRM")
+    await service.check_replies(platform, shop.store_id)
+    await shop.run_jobs()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    assert shop.market.deliveries == []
+
+
+async def test_deliver_now_skips_the_confirmation(
+    auth_client, session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    """Zephyr order 52c335e3: Retry asked the buyer to CONFIRM again."""
+    await _awaiting_buyer(session, shop)
+    base = f"/api/v1/stores/{shop.store_id}/orders"
+    row = (await auth_client.get(base)).json()[0]
+    assert row["can_deliver_now"] is True
+    asked = len(shop.seller_messages())
+    r = await auth_client.post(f"{base}/{row['id']}/deliver-now")
+    assert r.status_code == 200, r.text
+    assert (await auth_client.post(f"{base}/{row['id']}/deliver-now")).status_code == 409
+    await shop.run_jobs()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.done
+    assert len(shop.seller_messages()) == asked + 1  # only the credentials
+    assert await shop.item_states(session) == {"available": 4, "delivered": 1}
+    assert (await auth_client.post(f"{base}/{row['id']}/deliver-now")).status_code == 409
+
+
+async def test_deliver_now_on_a_disputed_order_sends_nothing(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    await _stopped_by_unclear(session, shop, platform)
+    order = shop.market.orders["A1"]
+    shop.market.orders["A1"] = order.model_copy(update={"state": OrderState.disputed})
+    f = await shop.fulfilment(session)
+    await service.deliver_now(session, OWNER, f)
+    await session.commit()
+    await shop.run_jobs()
+    f = await shop.fulfilment(session)
+    assert f.state is FulfilmentState.needs_attention and "nothing was sent" in (f.last_error or "")
+    assert await shop.item_states(session) == {"available": 5}
+
+
+async def test_orders_closed_on_the_marketplace_stop_asking_for_attention(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    await _stopped_by_unclear(session, shop, platform)
+    order = shop.market.orders["A1"]
+    shop.market.orders["A1"] = order.model_copy(update={"state": OrderState.disputed})
+    await shop.poll()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    shop.market.orders["A1"] = order.model_copy(update={"state": OrderState.cancelled})
+    await shop.poll()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.cancelled
+
+
+async def test_credentials_sent_on_a_cancelled_order_keep_asking(
+    session: AsyncSession, shop: Shop, platform: Platform
+) -> None:
+    await shop.setup(session)
+    shop.sell("A1")
+    shop.market.fail_next("mark_delivered", ConnectorError("refused", retryable=False))
+    await shop.poll()
+    await shop.run_jobs()
+    assert await shop.item_states(session) == {"available": 4, "delivered": 1}
+    order = shop.market.orders["A1"]
+    shop.market.orders["A1"] = order.model_copy(update={"state": OrderState.cancelled})
+    await shop.poll()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.needs_attention
+    shop.market.orders["A1"] = order.model_copy(update={"state": OrderState.completed})
+    await shop.poll()
+    assert (await shop.fulfilment(session)).state is FulfilmentState.done
