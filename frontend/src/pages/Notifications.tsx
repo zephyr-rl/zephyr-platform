@@ -88,7 +88,7 @@ function ChannelDialog({
     onSuccess: async (c) => {
       await queryClient.invalidateQueries({ queryKey: ["notifications"] });
       toast.success(channel ? `${c.name} saved` : `${c.name} added`, {
-        description: "Use “Send test” to check it reaches Discord.",
+        description: "Use “Send test” to check it arrives.",
       });
       onClose();
     },
@@ -97,8 +97,8 @@ function ChannelDialog({
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={channel ? `Edit ${channel.name}` : "Add a Discord channel"}
-      description="Messages are posted through a Discord webhook (channel settings → Integrations → Webhooks)."
+      title={channel ? `Edit ${channel.name}` : "Add a channel"}
+      description="Discord: paste a webhook (channel settings → Integrations → Webhooks). WhatsApp: your number with country code, a space and your CallMeBot key."
     >
       <form
         className="flex flex-col gap-4"
@@ -116,7 +116,7 @@ function ChannelDialog({
           placeholder="Sales"
         />
         <TextField
-          label="Webhook URL"
+          label="Discord webhook or WhatsApp number and key"
           type="password"
           autoComplete="off"
           value={url}
@@ -125,7 +125,7 @@ function ChannelDialog({
           placeholder={
             channel
               ? `Saved (${channel.target}). Paste a new one to replace it.`
-              : "https://discord.com/api/webhooks/…"
+              : "Webhook URL, or +5491122334455 1234567"
           }
           hint="Kept encrypted; it is never shown again."
         />
@@ -134,7 +134,7 @@ function ChannelDialog({
           value={sender}
           onChange={(e) => setSender(e.target.value)}
           maxLength={80}
-          hint="Empty: the name set on the webhook in Discord."
+          hint="Discord only. Empty: the name set on the webhook."
         />
         <TextField
           label="Avatar URL (optional)"
@@ -198,7 +198,7 @@ function ChannelRow({
       await refresh();
       if (r.ok)
         toast.success(`Test message sent to ${channel.name}`, {
-          description: "Check the Discord channel.",
+          description: "Check that it arrived.",
         });
       else
         toast.error(`${channel.name} did not accept the message`, {
@@ -705,7 +705,7 @@ function RuleRow({
           description: `“[Test] ${rule.name}” with example values went to ${channel?.name}.`,
         });
       else
-        toast.error("Discord did not accept it", {
+        toast.error("The message was not accepted", {
           description: r.error ?? undefined,
         });
     },
@@ -822,7 +822,7 @@ export function NotificationsPage() {
       </div>
 
       <Card
-        title="Discord channels"
+        title="Channels"
         actions={
           <Button
             size="sm"
@@ -835,8 +835,7 @@ export function NotificationsPage() {
       >
         {channels.data && chans.length === 0 ? (
           <EmptyState title="No channels yet">
-            Add a Discord webhook to start receiving sales, chat and daily
-            report alerts.
+            Add a Discord webhook or your WhatsApp to start receiving alerts.
           </EmptyState>
         ) : (
           <ul className="flex flex-col">

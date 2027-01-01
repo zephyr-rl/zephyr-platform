@@ -20,7 +20,7 @@ from app.core import audit, jobs
 from app.core.db import utcnow
 from app.core.events import Event
 from app.core.platform import Platform
-from app.notifications import catalog, context, discord, render
+from app.notifications import catalog, context, discord, render, whatsapp
 from app.notifications.models import (
     ChannelKind,
     DeliveryState,
@@ -45,6 +45,23 @@ class NotFound(NotificationError):
 
 
 # ---- channels -------------------------------------------------------------------------------
+
+
+def _target(raw: str) -> tuple[ChannelKind, str, str]:
+    """(kind, clean address, hint) of what the owner typed: a Discord webhook or CallMeBot."""
+    try:
+        if "discord" in raw.lower():
+            url = discord.check_url(raw)
+            return ChannelKind.discord_webhook, url, discord.url_hint(url)
+        target = whatsapp.check_target(raw)
+        return ChannelKind.whatsapp_callmebot, target, whatsapp.hint(target)
+    except ValueError as exc:
+        raise NotificationError(str(exc)) from None
+
+
+async def _post(platform: Platform, channel: NotificationChannel, body: dict[str, Any]) -> None:
+    sender = whatsapp if channel.kind is ChannelKind.whatsapp_callmebot else discord
+    await sender.post(channel_url(platform, channel), body)
 
 
 def channel_url(platform: Platform, channel: NotificationChannel) -> str:
@@ -84,15 +101,12 @@ async def create_channel(
         raise NotificationError("Give the channel a name.")
     if await session.scalar(select(NotificationChannel).where(NotificationChannel.name == name)):
         raise NotificationError(f"A channel called {name} already exists.")
-    try:
-        url = discord.check_url(url)
-    except ValueError as exc:
-        raise NotificationError(str(exc)) from None
+    kind, target, hint = _target(url)
     channel = NotificationChannel(
         name=name,
-        kind=ChannelKind.discord_webhook,
-        target_encrypted=platform.secrets.encrypt(url, context=SECRET_CONTEXT),
-        target_hint=discord.url_hint(url),
+        kind=kind,
+        target_encrypted=platform.secrets.encrypt(target, context=SECRET_CONTEXT),
+        target_hint=hint,
         sender_name=(sender_name or "").strip() or None,
         avatar_url=(avatar_url or "").strip() or None,
         include_shadow=include_shadow,
@@ -131,12 +145,8 @@ async def update_channel(
             raise NotificationError(f"A channel called {name} already exists.")
         channel.name = name
     if changes.get("url"):
-        try:
-            url = discord.check_url(str(changes["url"]))
-        except ValueError as exc:
-            raise NotificationError(str(exc)) from None
-        channel.target_encrypted = platform.secrets.encrypt(url, context=SECRET_CONTEXT)
-        channel.target_hint = discord.url_hint(url)
+        channel.kind, target, channel.target_hint = _target(str(changes["url"]))
+        channel.target_encrypted = platform.secrets.encrypt(target, context=SECRET_CONTEXT)
         channel.last_error = None
     for key in ("sender_name", "avatar_url"):
         if key in changes:
@@ -405,7 +415,7 @@ async def send(platform: Platform, delivery_id: int) -> DeliveryState:
         delivery.attempts += 1
         retry: timedelta | None = None
         try:
-            await discord.post(channel_url(platform, channel), delivery.message)
+            await _post(platform, channel, delivery.message)
         except discord.WebhookError as exc:
             delivery.last_error = str(exc)[:2000]
             if exc.retryable and delivery.attempts < MAX_SEND_ATTEMPTS:
@@ -420,7 +430,7 @@ async def send(platform: Platform, delivery_id: int) -> DeliveryState:
         state = delivery.state
         await session.commit()
     if retry is not None:
-        raise jobs.RetryLater(retry, "Discord not available")
+        raise jobs.RetryLater(retry, "Channel not available")
     return state
 
 
@@ -447,7 +457,7 @@ async def send_now(
     )
     session.add(delivery)
     try:
-        await discord.post(channel_url(platform, channel), body)
+        await _post(platform, channel, body)
     except discord.WebhookError as exc:
         delivery.state = DeliveryState.failed
         delivery.last_error = channel.last_error = str(exc)[:2000]

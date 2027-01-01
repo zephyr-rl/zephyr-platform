@@ -23,7 +23,7 @@ from app.core.events import OutboxEvent
 from app.core.platform import Platform
 from app.listings.models import DeliveryMode, Listing
 from app.modules.deliveries import service as deliveries
-from app.notifications import catalog, discord, render, service
+from app.notifications import catalog, discord, render, service, whatsapp
 from app.notifications.models import DeliveryState, NotificationChannel, NotificationDelivery
 from app.stock import service as stock
 from app.stores import service as stores
@@ -472,3 +472,76 @@ async def test_failed_message_can_be_retried(
     ).status_code == 202
     await flush(platform)
     assert (await deliveries_rows(session))[0].state is DeliveryState.sent
+
+
+# ---- WhatsApp (CallMeBot) --------------------------------------------------------------------
+
+WA_LINK = (
+    "https://api.callmebot.com/whatsapp.php?phone=5491122334455&text=This+is+a+test&apikey=7654321"
+)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        WA_LINK,
+        f"Your APIKEY is 7654321 You can now send messages using the API. {WA_LINK}",
+        "+54 9 11 2233-4455 7654321",
+        "+5491122334455 7654321",
+    ],
+)
+def test_whatsapp_target_is_read_from_link_or_pair(raw: str) -> None:
+    target = whatsapp.check_target(raw)
+    assert target.endswith("?phone=%2B5491122334455&apikey=7654321")
+    assert whatsapp.hint(target) == "WhatsApp …4455"
+
+
+@pytest.mark.parametrize("raw", ["7654321", "+5491122334455", "https://example.com/x"])
+def test_whatsapp_target_refuses_anything_else(raw: str) -> None:
+    with pytest.raises(ValueError):
+        whatsapp.check_target(raw)
+
+
+@pytest.fixture
+def bot() -> Iterator[list[Any]]:
+    log: list[Any] = [httpx.Response(200, text="Message queued.")]  # [answer, request...]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        log.append(request)
+        return httpx.Response(log[0].status_code, text=log[0].text)
+
+    whatsapp.transport = httpx.MockTransport(handler)
+    yield log
+    whatsapp.transport = None
+
+
+async def test_event_reaches_whatsapp_as_plain_text(
+    session: AsyncSession, platform: Platform, stub: DiscordStub, bot: list[Any]
+) -> None:
+    store = await make_store(session, platform)
+    channel = await make_channel(session, platform, name="My WhatsApp", url=WA_LINK)
+    assert channel.target_hint == "WhatsApp …4455" and "7654321" not in channel.target_encrypted
+    await add_rule(session, channel, "failed")
+    await publish(
+        session,
+        "order.delivery_failed",
+        {"order": "8f3c2a1e-77b4", "error": "**Stopped**"},
+        store.id,
+    )
+    await flush(platform)
+    params = bot[1].url.params
+    assert params["phone"] == "+5491122334455" and params["apikey"] == "7654321"
+    assert params["text"].startswith("*⚠️ Delivery stopped: order #8f3c2a1e*\n*Stop*")
+    assert stub.posts == [] and len(bot) == 2
+    assert (await deliveries_rows(session))[0].state is DeliveryState.sent
+
+
+async def test_whatsapp_bad_key_fails_without_showing_it(
+    session: AsyncSession, platform: Platform, bot: list[Any]
+) -> None:
+    channel = await make_channel(session, platform, name="My WhatsApp", url=WA_LINK)
+    bot[0] = httpx.Response(203, text="<p>APIKey is invalid</p>")
+    d = await service.send_now(
+        session, platform, channel, service.test_embed(channel), event_type="test"
+    )
+    assert d.state is DeliveryState.failed and "7654321" not in (d.last_error or "")

@@ -27,6 +27,7 @@ from app.core.db import Base, TimestampMixin
 
 class ChannelKind(enum.StrEnum):
     discord_webhook = "discord_webhook"
+    whatsapp_callmebot = "whatsapp_callmebot"
 
 
 class NotificationChannel(TimestampMixin, Base):
