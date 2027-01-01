@@ -531,7 +531,7 @@ async def test_event_reaches_whatsapp_as_plain_text(
     await flush(platform)
     params = bot[1].url.params
     assert params["phone"] == "+5491122334455" and params["apikey"] == "7654321"
-    assert params["text"].startswith("*⚠️ Delivery stopped: order #8f3c2a1e*\n*Stop*")
+    assert params["text"].startswith("*⚠️ Delivery stopped: order #8f3c2a1e*\n*Stopped*")
     assert stub.posts == [] and len(bot) == 2
     assert (await deliveries_rows(session))[0].state is DeliveryState.sent
 
